@@ -108,11 +108,11 @@ input {
 
 /* --- 4K TV OPTIMIZATION --- */
 output "HDMI-A-1" {
-    // Force 60Hz instead of the current laggy 30Hz
-    mode "3840x2160@60.000"
+    // Set to 1080p
+    mode "1920x1080@120.000"
     
-    // Scale everything by 2x so it is readable from the couch
-    scale 2.5
+    // Set scale to 1.25
+    scale 1.25
 }
 
 // Settings that influence how windows are positioned and sized.
@@ -498,6 +498,10 @@ binds {
     Mod+WheelScrollLeft       { focus-column-left; }
     Mod+Ctrl+WheelScrollRight { move-column-right; }
     Mod+Ctrl+WheelScrollLeft  { move-column-left; }
+
+    // Use side buttons to scroll between columns
+    MouseBack    { focus-column-left; }
+    MouseForward { focus-column-right; }
 
     // Usually scrolling up and down with Shift in applications results in
     // horizontal scrolling; these binds replicate that.
