@@ -9,6 +9,14 @@
     "modules-left": [
         "niri/workspaces"
     ],
+    "niri/workspaces": {
+        "format": "{icon}",
+        "format-icons": {
+            "default": "",
+            "focused": "",
+            "empty": ""
+        }
+    },
     "modules-center": [
         "niri/window"
     ],
