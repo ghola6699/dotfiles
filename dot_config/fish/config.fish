@@ -14,4 +14,6 @@ set -gx PATH $PATH /home/do/.lmstudio/bin
 # End of LM Studio CLI section
 
 # OpenClaw Completion
-source "/home/do/.openclaw/completions/openclaw.fish"
+if test -f "/home/do/.openclaw/completions/openclaw.fish"
+    source "/home/do/.openclaw/completions/openclaw.fish"
+end
