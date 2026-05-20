@@ -29,7 +29,6 @@
         "cpu",
         "memory",
         "temperature",
-        "keyboard-state",
         "clock",
         "tray",
         "custom/power"
@@ -51,16 +50,6 @@
     //         "default": ""
     //     }
     // },
-    "keyboard-state": {
-        "device-path": "/dev/input/by-id/usb-_2.4G_Wireless_Keyboard-event-kbd",
-        "numlock": true,
-        "capslock": true,
-        "format": "{name} {icon}",
-        "format-icons": {
-            "locked": "",
-            "unlocked": ""
-        }
-    },
     "sway/mode": {
         "format": "<span style=\"italic\">{}</span>"
     },
