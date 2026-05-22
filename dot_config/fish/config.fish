@@ -13,3 +13,6 @@ set -gx HSA_OVERRIDE_GFX_VERSION 10.3.0
 set -gx PATH $PATH /home/do/.lmstudio/bin
 # End of LM Studio CLI section
 
+# Activate mise
+mise activate fish | source
+
