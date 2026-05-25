@@ -16,3 +16,7 @@ set -gx PATH $PATH /home/do/.lmstudio/bin
 # Activate mise
 mise activate fish | source
 
+
+
+# Added by Antigravity CLI installer
+set -gx PATH "/home/do/.local/bin" $PATH
