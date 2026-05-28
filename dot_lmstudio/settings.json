@@ -88,7 +88,7 @@
   "autoLoadBundledLLM": true,
   "modelLoadingGuardrails": {
     "mode": "custom",
-    "customThresholdBytes": 12884901888,
+    "customThresholdBytes": 8589934592,
     "alwaysAllowLoadAnyway": false
   },
   "dismissedModals": [
@@ -100,6 +100,7 @@
   "appPostUpdateNotificationPending": false,
   "promptWhenCommittingUnsavedChangesWithNewFields": false,
   "enableLocalService": true,
+  "enableEngineProtocolRuntime": false,
   "cliInstalled": false,
   "useHFProxy": true,
   "hfSearchToken": "",
