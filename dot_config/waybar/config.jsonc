@@ -28,6 +28,7 @@
         "power-profiles-daemon",
         "cpu",
         "memory",
+        "custom/gpu",
         "temperature",
         "clock",
         "tray",
@@ -131,6 +132,13 @@
         "tooltip-format-enumerate-connected": "{device_alias}\t{device_address}",
         "tooltip-format-enumerate-connected-battery": "{device_alias}\t{device_address}\t{device_battery_percentage}%",
         "on-click": "blueman-manager"
+    },
+
+    "custom/gpu": {
+        "exec": "echo \"  $(cat /sys/class/drm/card1/device/gpu_busy_percent)% |  $(($(cat /sys/class/drm/card1/device/mem_info_vram_used) / 1024 / 1024))MiB |  $(($(cat /sys/class/hwmon/hwmon2/temp1_input) / 1000))°C\"",
+        "interval": 2,
+        "format": "{}",
+        "tooltip": false
     },
 
     "custom/power": {
