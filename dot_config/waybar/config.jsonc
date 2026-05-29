@@ -28,8 +28,8 @@
         "power-profiles-daemon",
         "cpu",
         "memory",
-        "custom/gpu",
         "temperature",
+        "custom/gpu",
         "clock",
         "tray",
         "custom/power"
