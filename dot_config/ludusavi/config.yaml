@@ -11,6 +11,11 @@ theme: light
 roots:
   - store: steam
     path: /home/do/.local/share/Steam
+  - store: heroic
+    path: /home/do/.config/heroic
+  - store: lutris
+    path: /home/do/.local/share/lutris
+    database: ~
 redirects: []
 backup:
   path: /home/do/ludusavi-backup

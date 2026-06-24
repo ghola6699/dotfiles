@@ -88,8 +88,8 @@
   "autoLoadBundledLLM": true,
   "modelLoadingGuardrails": {
     "mode": "custom",
-    "customThresholdBytes": 8589934592,
-    "alwaysAllowLoadAnyway": false
+    "customThresholdBytes": 9663676416,
+    "alwaysAllowLoadAnyway": true
   },
   "dismissedModals": [
     "LM Link Sidebar Button Popover",
@@ -107,7 +107,7 @@
   "hfDownloadToken": "",
   "defaultContextLength": {
     "type": "custom",
-    "value": 32768
+    "value": 49152
   },
   "appIntroAcceptedForBuild": null
 }

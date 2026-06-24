@@ -16,7 +16,7 @@
       },
       {
         "key": "llm.prediction.temperature",
-        "value": 0.1
+        "value": 0.01
       },
       {
         "key": "llm.prediction.llama.cpuThreads",
