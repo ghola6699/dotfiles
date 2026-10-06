@@ -51,6 +51,7 @@
     "showResourceConsumptionWidget": true,
     "backendDownloadChannel": "beta",
     "appUpdateChannel": "stable",
+    "runtimeLogVerbosityLevel": 3,
     "allowDevelopmentPlugins": true,
     "unloadPreviousJITModelOnLoad": true,
     "jitModelTTL": {
@@ -78,6 +79,11 @@
     "tabStripFullStripStyle": false,
     "openDownloadsPaneOnStartNewModelDownload": false
   },
+  "cloudInference": {
+    "billingContext": {
+      "type": "personal"
+    }
+  },
   "configPresetInclusiveness": {
     "speculativeDecoding": false
   },
@@ -88,7 +94,7 @@
   "autoLoadBundledLLM": true,
   "modelLoadingGuardrails": {
     "mode": "custom",
-    "customThresholdBytes": 9663676416,
+    "customThresholdBytes": 8589934592,
     "alwaysAllowLoadAnyway": true
   },
   "dismissedModals": [
@@ -98,16 +104,16 @@
   "dismissedConversationSnackbars": [],
   "pre030ChatsMigrated": 3,
   "appPostUpdateNotificationPending": false,
-  "promptWhenCommittingUnsavedChangesWithNewFields": false,
+  "promptWhenCommittingUnsavedChangesWithNewFields": true,
   "enableLocalService": true,
-  "enableEngineProtocolRuntime": false,
+  "useLlamaCppEngineProtocolRuntime3": true,
   "cliInstalled": false,
   "useHFProxy": true,
   "hfSearchToken": "",
   "hfDownloadToken": "",
   "defaultContextLength": {
     "type": "custom",
-    "value": 49152
+    "value": 64000
   },
   "appIntroAcceptedForBuild": null
 }

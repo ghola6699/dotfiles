@@ -37,6 +37,8 @@ declare function registerHandler(name: string, fn: Function): void;
 interface ProcessHandle<T> extends PromiseLike<T> {
 	/** Promise that resolves to the result when complete */
 	readonly result: Promise<T>;
+	/** Id of the spawned process (the `process_id` in onProcessStdout/onProcessStderr payloads) */
+	readonly processId: number;
 	/** Cancel/kill the operation. Returns true if cancelled, false if already completed */
 	kill(): Promise<boolean>;
 }
@@ -116,6 +118,31 @@ type TextPropertyEntry = {
 	* Optional sub-range styling within this entry
 	*/
 	inlineOverlays?: Array<InlineOverlay>;
+	/**
+	* Pad this entry's text with spaces to this many columns when drawing.
+	*
+	* **Render-only**: the padding is applied at draw time, so
+	* `getBufferText()` returns the unpadded text you supplied. Column
+	* alignment cannot be checked by reading the buffer back — if you need
+	* that, embed real spaces with `padEnd` instead.
+	*
+	* See `TextPropertyEntry::pad_to_chars`.
+	*/
+	padToChars?: number;
+	/**
+	* Truncate this entry's text to at most this many columns when drawing,
+	* with an ellipsis when the budget allows one.
+	*
+	* **Render-only**, like `padToChars`: `getBufferText()` returns the full
+	* untruncated text.
+	*
+	* See `TextPropertyEntry::truncate_to_chars`.
+	*/
+	truncateToChars?: number;
+	/**
+	* See `TextPropertyEntry::segments`.
+	*/
+	segments?: Array<StyledSegment>;
 };
 type TsCompositeLayoutConfig = {
 	/**
@@ -189,6 +216,39 @@ type TsCompositeHunk = {
 	* Number of lines in new buffer
 	*/
 	newCount: number;
+	/**
+	* Per-line operations for the hunk, in git order: one char per line —
+	* `' '` context, `'-'` deletion (old only), `'+'` addition (new only).
+	* When present, the side-by-side alignment follows git's classification
+	* exactly (unchanged lines stay paired); when absent, the host falls back
+	* to a positional pairing. Optional for backward compatibility.
+	*/
+	ops?: string;
+};
+type TsSyntaxRegion = {
+	/**
+	* Byte offset of the first row's first byte.
+	*/
+	start: number;
+	/**
+	* Byte offset one past the last row's newline.
+	*/
+	end: number;
+	/**
+	* What the rows are written in: a path (`src/main.rs`, `Makefile`)
+	* or a language token (`py`, `rust`). Nothing is opened or read;
+	* it only selects the grammar.
+	*/
+	language: string;
+	/**
+	* Bytes at the start of every row that are not code.
+	*/
+	prefix: number;
+	/**
+	* Parsers the rows feed, in order; the first colours the rows. Empty
+	* means the shared stream `0`. See the type docs.
+	*/
+	streams: Array<number>;
 };
 type TsCreateCompositeBufferOptions = {
 	/**
@@ -240,6 +300,10 @@ type ViewportInfo = {
 	*/
 	height: number;
 };
+type ScreenSize = {
+	width: number;
+	height: number;
+};
 type KeyEventPayload = {
 	/**
 	* Key name (e.g. `"a"`, `"escape"`, `"f1"`).
@@ -274,9 +338,181 @@ type SplitSnapshot = {
 	*/
 	bufferId: BufferId;
 	/**
+	* Label set by `setSplitLabel`, when this pane has one. Reported here so
+	* a later script can re-find a pane it named earlier — the ids change
+	* across restarts, the label is what the caller chose.
+	*/
+	label: string | null;
+	/**
+	* Column of this pane's left edge, in terminal cells, measured from
+	* the left edge of the editor area. This is what answers "which pane
+	* is on the left" — compare `x` between panes rather than guessing
+	* from list order.
+	*/
+	x: number;
+	/**
+	* Row of this pane's top edge, in terminal cells, measured from the
+	* top of the editor area. Compare `y` to tell top from bottom.
+	*/
+	y: number;
+	/**
+	* Pane width in cells, separator excluded.
+	*/
+	width: number;
+	/**
+	* Pane height in cells, separator excluded.
+	*/
+	height: number;
+	/**
 	* Viewport (top byte / dimensions) for this split's active buffer.
+	* This is the *text* viewport: it excludes the tab bar and any
+	* gutter, so it is smaller than the pane rect above.
 	*/
 	viewport: ViewportInfo;
+};
+type SplitCreated = {
+	/**
+	* The new pane's id — pass to `openFileInSplit`, `focusSplit`, ...
+	*/
+	splitId: number;
+	/**
+	* The pane the split was created from, still live and now smaller.
+	*/
+	sourceSplitId: number;
+	/**
+	* Buffer shown in the new pane.
+	*/
+	bufferId: BufferId;
+	/**
+	* Geometry of the new pane (see `SplitSnapshot`).
+	*/
+	x: number;
+	y: number;
+	width: number;
+	height: number;
+};
+type SplitWindowOptions = {
+	/**
+	* Divider orientation. Default `"vertical"` — panes side by side.
+	*/
+	direction?: SplitAxis;
+	/**
+	* Which side the new pane lands on. Default `"after"`.
+	*/
+	place?: SplitPlacement;
+	/**
+	* First child's share of the space, 0.0–1.0. Default 0.5.
+	* "First" is the left/top pane regardless of `place`.
+	*/
+	ratio?: number;
+	/**
+	* Open this file in the new pane. Relative paths resolve against the
+	* window's root. When omitted the new pane shows the same buffer as
+	* the pane it was split from, which is what the keyboard split does.
+	*/
+	file?: string;
+	/**
+	* Leave focus where it was instead of moving it into the new pane.
+	* Default false (the new pane takes focus, matching the keyboard
+	* split).
+	*/
+	keepFocus?: boolean;
+};
+type SplitAxis = "vertical" | "horizontal";
+type SplitPlacement = "before" | "after";
+type LineTarget = {
+	/**
+	* Row in the source buffer, 0-indexed, that carries this target.
+	*/
+	line: number;
+	/**
+	* File to open. Relative paths resolve against the window's root.
+	*/
+	path: string;
+	/**
+	* Line to land on in that file, 0-indexed. Defaults to the top.
+	*/
+	target?: number;
+	/**
+	* Label of the pane to open into (`setSplitLabel`). When the label
+	* names no live pane — or is omitted — the editor opens beside the
+	* buffer holding the targets rather than replacing it, so an index
+	* never eats its own pane.
+	*/
+	into?: string;
+};
+type PaneDescription = {
+	/**
+	* Pass to `openFileInSplit`, `focusSplit`, `setSplitRatio`, ...
+	*/
+	splitId: number;
+	/**
+	* Buffer shown in this pane.
+	*/
+	bufferId: BufferId;
+	/**
+	* `"terminal"` (a PTY), `"file"` (backed by a path), or `"virtual"`
+	* (a plugin-owned scratch buffer).
+	*/
+	kind: string;
+	/**
+	* Label set by `setSplitLabel`, when this pane has one — how a script
+	* finds a pane it named in an earlier run.
+	*/
+	label: string | null;
+	/**
+	* Absolute path when this pane shows a file, else `None`.
+	*/
+	path: string | null;
+	/**
+	* Short label — the file name, or the buffer's name for the rest.
+	*/
+	name: string;
+	/**
+	* Whether this pane has focus.
+	*/
+	active: boolean;
+	/**
+	* Unsaved changes.
+	*/
+	modified: boolean;
+	/**
+	* On-screen geometry, in editor-area cells. Panes are listed left to
+	* right, top to bottom, so `panes[0]` is the leftmost/topmost; `x`
+	* and `y` say so precisely.
+	*/
+	x: number;
+	y: number;
+	width: number;
+	height: number;
+};
+type WorkspaceDescription = {
+	/**
+	* Working directory of the active window.
+	*/
+	cwd: string;
+	/**
+	* The window this script is pointed at.
+	*/
+	windowId: bigint;
+	/**
+	* Durable id of that window — the one still valid after a restart.
+	*/
+	stableId: string;
+	/**
+	* Every open workspace, so a script can tell whether the thing it
+	* wants is in another window.
+	*/
+	windows: Array<WindowInfo>;
+	/**
+	* The active window's panes, in visual order (left to right, top to
+	* bottom).
+	*/
+	panes: Array<PaneDescription>;
+	/**
+	* Which pane has focus; also flagged on the pane itself.
+	*/
+	activeSplitId: number;
 };
 type LayoutHints = {
 	/**
@@ -307,15 +543,18 @@ type ViewTokenWireKind = {
 } | "Newline" | "Space" | "Break" | {
 	"BinaryByte": number;
 };
+type TokenColor = [number, number, number] | string;
 type ViewTokenStyle = {
 	/**
-	* Foreground color as RGB tuple
+	* Foreground color. Either `[r, g, b]` or a named/theme string —
+	* see [`TokenColor`].
 	*/
-	fg: [number, number, number] | null;
+	fg: TokenColor | null;
 	/**
-	* Background color as RGB tuple
+	* Background color. Either `[r, g, b]` or a named/theme string —
+	* see [`TokenColor`].
 	*/
-	bg: [number, number, number] | null;
+	bg: TokenColor | null;
 	/**
 	* Whether to render in bold
 	*/
@@ -324,6 +563,10 @@ type ViewTokenStyle = {
 	* Whether to render in italic
 	*/
 	italic: boolean;
+	/**
+	* Whether to render with underline
+	*/
+	underline: boolean;
 };
 type PromptSuggestion = {
 	/**
@@ -342,6 +585,13 @@ type PromptSuggestion = {
 	* Whether this suggestion is disabled (greyed out, defaults to false)
 	*/
 	disabled?: boolean;
+	/**
+	* Optional styled rendering of `description`. When present, the
+	* suggestion list renders these spans (in order) in place of the
+	* plain `description` text — letting a plugin highlight a portion
+	* of the row, e.g. the symbol word inside a code-line snippet.
+	*/
+	description_spans?: Array<StyledText>;
 	/**
 	* Optional keyboard shortcut
 	*/
@@ -367,9 +617,28 @@ type BufferInfo = {
 	*/
 	id: number;
 	/**
+	* The window this buffer belongs to. A buffer lives in exactly one
+	* window — the same file open in two windows is two buffers with two
+	* ids — so a plugin that keeps a buffer id keeps this with it, and
+	* checks it against the window it is acting in.
+	*/
+	window_id: number;
+	/**
 	* File path (if any)
 	*/
 	path: string;
+	/**
+	* The buffer's display name — what the tab shows.
+	*
+	* For a file buffer this is the filename (or project-relative path). For
+	* a **virtual buffer it is the `name` you passed to
+	* `createVirtualBuffer`**, which is how a plugin finds its own panel
+	* again: `listBuffers().find(b => b.is_virtual && b.name === "…")`.
+	* Before this field existed the only handle was
+	* `is_virtual && path === ""`, which cannot tell two plugins' panels
+	* apart — or two panels of your own.
+	*/
+	name: string;
 	/**
 	* Whether the buffer has been modified
 	*/
@@ -379,9 +648,30 @@ type BufferInfo = {
 	*/
 	length: number;
 	/**
+	* Number of lines, when the buffer has been indexed. `None` for a very
+	* large file whose line index hasn't been built yet — the one case
+	* where the count genuinely isn't known.
+	*
+	* Worth reading after writing content: a buffer built from spans that
+	* forgot their newlines reports a plausible `length` and one line,
+	* which is otherwise only visible by looking at the screen.
+	*/
+	line_count: number | null;
+	/**
 	* Whether this is a virtual buffer (not backed by a file)
 	*/
 	is_virtual: boolean;
+	/**
+	* Whether this buffer is a live terminal (a PTY, not text). Terminal
+	* buffers are also `is_virtual`; this distinguishes "a shell is
+	* running here" from a plugin-owned scratch buffer, which is what
+	* `describeWorkspace()` reports as the pane's `kind`.
+	*/
+	is_terminal: boolean;
+	/**
+	* Whether editing is disabled for this buffer.
+	*/
+	editing_disabled: boolean;
 	/**
 	* Current view mode of the active split: "source" or "compose"
 	*/
@@ -419,6 +709,77 @@ type BufferInfo = {
 	* snapshot at the last `update_plugin_state_snapshot` tick.
 	*/
 	splits: number[];
+};
+type WindowInfo = {
+	/**
+	* Stable session id. The base session is always `1`.
+	*/
+	id: number;
+	/**
+	* Durable workspace identity (`ws-…`), minted once when the workspace is
+	* created and carried in its on-disk snapshot. Unlike `id` — a per-process
+	* handle re-derived at every boot — this survives restarts, relabels and
+	* moves, so it is the id to hand out to anything that must still mean the
+	* same workspace later (an agent recording where it put its work, say).
+	* Empty only for a legacy workspace file written before stable ids.
+	*/
+	stable_id: string;
+	/**
+	* User-visible label (defaults to root basename).
+	*/
+	label: string;
+	/**
+	* Absolute project root.
+	*/
+	root: string;
+	/**
+	* Project this session belongs to — the canonical repo root
+	* (or arbitrary directory) the user pointed the new-session
+	* form at. For sessions without an explicit project (legacy
+	* sessions, the launch session, sessions created outside the
+	* orchestrator's new-session form) this equals `root` — the
+	* host normalises at the API boundary so plugins never have
+	* to deal with `null`/`undefined`/`""` ambiguity (`??` only
+	* falls through on `null`, but the orchestrator's
+	* `WindowInfo` round-trips a `Some(PathBuf::new())` as `""`,
+	* which then becomes a poisoned lex sort key — observed as
+	* the Windows-only dock reorder).
+	*/
+	project_path: string;
+	/**
+	* `true` when the session shares its working tree with
+	* other sessions (worktree-creation was off at session
+	* time, or the session lives in a non-git directory).
+	* Persistence-only field; defaults to `false` and isn't
+	* emitted when false.
+	*/
+	shared_worktree?: boolean;
+	/**
+	* Remote backend identity when this session's backend is not
+	* host-local (SSH / Kubernetes). Carried for live remote windows
+	* *and* for dormant (not-yet-connected / disconnected) sessions, so
+	* the dock can badge a restored SSH session before any connection
+	* exists. `None` for local sessions and plugin-managed backends
+	* (devcontainer), whose facet the owning plugin supplies itself.
+	*/
+	remote?: RemoteBackendInfo | null;
+};
+type RemoteBackendInfo = {
+	/**
+	* Backend kind: `"ssh"` or `"kubernetes"`.
+	*/
+	kind: string;
+	/**
+	* Short human identity for the row (e.g. `deploy@build-01`,
+	* `ns/pod`).
+	*/
+	detail: string;
+	/**
+	* `true` when the backend connection is currently live; `false` for a
+	* dormant session (restored from disk, not yet connected, or whose
+	* last connect failed).
+	*/
+	connected: boolean;
 };
 type JsDiagnostic = {
 	/**
@@ -471,6 +832,15 @@ type ActionSpec = {
 	* Number of times to repeat the action (default 1)
 	*/
 	count: number;
+	/**
+	* Action payload arguments for actions that carry data, e.g.
+	* `{ "char": "x" }` for `insert_char` or `{ "text": "hello" }` for
+	* `prompt_confirm_with_text`. Empty/absent for the common no-arg
+	* actions (motions, edits, commands). This is what lets a recorded
+	* macro — which contains `InsertChar` and other payload actions —
+	* round-trip losslessly through `executeActions`.
+	*/
+	args: Record<string, unknown>;
 };
 type TsActionPopupAction = {
 	/**
@@ -499,6 +869,62 @@ type ActionPopupOptions = {
 	* Action buttons to display
 	*/
 	actions: Array<TsActionPopupAction>;
+	/**
+	* Optional buffer to scope the popup to. When set, the popup only
+	* renders while that buffer is active (and is dismissed when the buffer
+	* closes), rather than floating over every buffer. Omit for global
+	* notifications like install help raised from a status-bar click.
+	*/
+	buffer_id?: number;
+};
+type AddMenuItemOptions = {
+	/**
+	* Target menu, matched against each menu's stable `id` ("View",
+	* "File", …) first and its display label second. A menu that matches
+	* neither is left alone and the call is a no-op.
+	*/
+	menu: string;
+	/**
+	* Row label, already localised by the plugin (`editor.t(…)`).
+	*/
+	label: string;
+	/**
+	* Action dispatched when the row is chosen. A name the editor doesn't
+	* know is routed to the plugin action of the same name — i.e. the
+	* handler registered with `registerHandler`.
+	*/
+	action: string;
+	/**
+	* Menu-context key whose boolean value renders the row's checkmark
+	* (e.g. `"dock"`). Omit for a plain action row.
+	*/
+	checkbox?: string;
+	/**
+	* Menu-context key gating whether the row is enabled. Omit for a row
+	* that is always available.
+	*/
+	when?: string;
+	/**
+	* Insert directly after the existing row whose action or label this
+	* names. Ignored when nothing matches (the row is appended instead).
+	*/
+	after?: string;
+	/**
+	* Insert directly before the existing row whose action or label this
+	* names. Ignored when `after` is set, or when nothing matches.
+	*/
+	before?: string;
+};
+type TsLspMenuItem = {
+	/**
+	* Stable identifier used as the `action_id` in the resulting
+	* `action_popup_result` event (prefixed by `{plugin_id}|`).
+	*/
+	id: string;
+	/**
+	* Display label shown in the popup row.
+	*/
+	label: string;
 };
 type FileExplorerDecoration = {
 	/**
@@ -517,6 +943,78 @@ type FileExplorerDecoration = {
 	* Priority for display when multiple decorations exist (higher wins)
 	*/
 	priority: number;
+};
+type FileExplorerSlotEntry = {
+	/**
+	* File or directory path to override.
+	*/
+	path: string;
+	/**
+	* Optional leading-slot override.
+	*/
+	leading: FileExplorerLeadingSlot | null;
+	/**
+	* Explicitly suppress the compatibility leading slot for this path.
+	*/
+	suppressLeading: boolean;
+	/**
+	* Optional trailing-slot override.
+	*/
+	trailing: FileExplorerTrailingSlot | null;
+	/**
+	* Explicitly suppress the compatibility trailing slot for this path.
+	*/
+	suppressTrailing: boolean;
+	/**
+	* Optional filename colour override.
+	*/
+	nameColor: OverlayColorSpec | null;
+	/**
+	* Explicitly suppress compatibility filename colouring for this path.
+	*/
+	suppressNameColor: boolean;
+	/**
+	* Priority for display when multiple overrides exist (higher wins).
+	*/
+	priority: number;
+};
+type FileExplorerLeadingSlot = {
+	/**
+	* Text shown in the leading slot (for example, an icon glyph).
+	*/
+	text: string;
+	/**
+	* Foreground colour for the leading slot.
+	*/
+	color: OverlayColorSpec;
+	/**
+	* Minimum display width reserved for the leading slot.
+	*/
+	minWidth: number;
+};
+type FileExplorerTrailingSlot = {
+	/**
+	* Text shown in the trailing slot (for example, a badge glyph).
+	*/
+	text: string;
+	/**
+	* Foreground colour for the trailing slot.
+	*/
+	color: OverlayColorSpec;
+	/**
+	* Optional tooltip shown when hovering the trailing slot.
+	*/
+	tooltip: FileExplorerTooltip | null;
+};
+type FileExplorerTooltip = {
+	/**
+	* Tooltip title shown in the popup border.
+	*/
+	title: string;
+	/**
+	* Body lines shown inside the popup.
+	*/
+	lines: Array<string>;
 };
 type FormatterPackConfig = {
 	/**
@@ -556,13 +1054,154 @@ type TerminalResult = {
 	*/
 	splitId: number | null;
 };
+type CreateWindowWithTerminalOptions = {
+	/**
+	* Absolute path to the new session's worktree / project
+	* root. Relative paths are rejected (logged, no window
+	* created).
+	*/
+	root: string;
+	/**
+	* Human-readable label for the new session. When empty,
+	* defaults to the basename of `root`.
+	*/
+	label: string;
+	/**
+	* Working directory for the spawned terminal. Defaults to
+	* `root` when omitted.
+	*/
+	cwd?: string;
+	/**
+	* Argv to spawn directly inside the PTY. `None` keeps the
+	* shell-and-type behaviour; `Some([cmd, ...args])` runs the
+	* command as the PTY child (used by Orchestrator so the
+	* agent process is the PTY's direct child).
+	*/
+	command?: Array<string>;
+	/**
+	* Tab title override. Defaults to `command[0]`'s basename
+	* when `command` is set, or "Terminal N" otherwise.
+	*/
+	title?: string;
+	/**
+	* Argv to run on *restore* instead of re-running `command`, when
+	* the session is reopened after an editor restart. Used by
+	* Orchestrator agent-resume: a session launched with
+	* `claude --session-id <id>` sets `resume` to
+	* `["claude", "--resume", "<id>"]` (or `["claude", "--continue"]`),
+	* so a restored session rejoins its conversation rather than starting
+	* a fresh agent. `None` keeps `command` as the restore command. The id
+	* is a plain argv element — never interpolated into a shell string.
+	*/
+	resume?: Array<string>;
+	/**
+	* Extra environment variables to set in the spawned
+	* terminal's child process, on top of the inherited/activated
+	* env. Applied after the editor's control vars (`TERM`,
+	* `FRESH_SESSION`), so a plugin's entry wins over those only
+	* when it names the same key. `None` (the default) adds
+	* nothing — old callers behave exactly as before.
+	*/
+	env?: { [key in string] : string };
+	/**
+	* When set, the host mints an unforgeable capability token bound
+	* to the NEW window and injects it into the spawned terminal as
+	* `FRESH_CMD_TOKEN`. A client presenting that token over the
+	* control socket may drive this window by submitting scripts.
+	* `false` (the default) mints no token and injects nothing.
+	*
+	* The grant is all-or-nothing on purpose: a script can call
+	* anything the plugin API exposes, so a narrower list would
+	* describe a boundary that isn't there.
+	*/
+	allowScript?: boolean;
+	/**
+	* Seed the terminal into this **existing** window — one created by
+	* `createPreparingWindow` — instead of opening a new one. The window
+	* keeps its id, its durable `stableId`, and everything keyed off them
+	* (a manual rename, its folder, its dock position), so a workspace the
+	* user has been looking at (and organising) since they asked for it
+	* becomes the live session rather than being replaced by one.
+	*
+	* `root` still applies: a workspace opens as a placeholder before its
+	* worktree exists, so adopting it re-roots the window at the directory
+	* that was finally created. Ignored — and the call falls back to
+	* creating a fresh window — when the id names no preparing window.
+	*/
+	adoptWindow?: number;
+};
+type SessionWithTerminalResult = {
+	/**
+	* The new window's id — a per-process handle, valid until this editor
+	* exits. Use `stableId` for anything that has to outlive the process.
+	*/
+	windowId: number;
+	/**
+	* The new workspace's durable identity (`ws-…`), stable across restarts.
+	*/
+	stableId: string;
+	/**
+	* The seeded terminal's id (for `sendTerminalInput`, etc.).
+	*/
+	terminalId: number;
+	/**
+	* The seeded terminal buffer's id.
+	*/
+	bufferId: number;
+};
+type CreatePreparingWindowOptions = {
+	/**
+	* Absolute path the placeholder window roots at. It must exist — use
+	* the project directory when the workspace's own directory is what is
+	* still being created; the adopt step re-roots the window onto the
+	* final directory.
+	*/
+	root: string;
+	/**
+	* Human-readable label. Empty defaults to the basename of `root`.
+	*/
+	label: string;
+	/**
+	* Progress line shown on the placeholder page.
+	*/
+	message: string;
+	/**
+	* Focus the new window immediately. `false` (the default) builds it in
+	* the background and leaves the user where they are.
+	*/
+	activate?: boolean;
+};
+type PreparingWindowResult = {
+	/**
+	* The new window's id — a per-process handle, valid until this editor
+	* exits.
+	*/
+	windowId: number;
+	/**
+	* The new workspace's durable identity (`ws-…`), stable across restarts.
+	*/
+	stableId: string;
+	/**
+	* The placeholder's seed buffer. Mount a widget panel here
+	* (`mountWidgetPanel`) to describe the page yourself: the plugin
+	* building the workspace knows what it is waiting on, what failed and
+	* what the user can do about it, so the page is its to write. The
+	* editor's own page — name, state, one line of explanation — is only
+	* the fallback for a window nothing has described.
+	*/
+	bufferId: number;
+};
 type CreateTerminalOptions = {
 	/**
 	* Working directory for the terminal (defaults to editor cwd)
 	*/
 	cwd?: string;
 	/**
-	* Split direction: "horizontal" or "vertical" (default: "vertical")
+	* Split direction: `"horizontal"` or `"vertical"` (default:
+	* `"vertical"`).
+	*
+	* The name describes the **divider**, not the arrangement:
+	* `"vertical"` puts the panes side by side, `"horizontal"` stacks them.
 	*/
 	direction?: string;
 	/**
@@ -582,6 +1221,76 @@ type CreateTerminalOptions = {
 	* across editor restarts.
 	*/
 	persistent?: boolean;
+	/**
+	* Optional session id to attach the new terminal buffer to.
+	* Defaults to the active session at creation time. Setting this
+	* lets Orchestrator and similar plugins spawn a terminal *into* an
+	* inactive session (e.g. an agent in a worktree the user hasn't
+	* dived into yet). The terminal's split is created in that
+	* session's stashed split tree; the buffer is attached to the
+	* target session's membership set rather than the active one's.
+	*/
+	windowId?: WindowId;
+	/**
+	* Argv to spawn directly inside the PTY instead of the host's
+	* configured shell. `None` (default) keeps the historical
+	* behaviour: spawn the user's shell and let the caller type into
+	* it via `sendTerminalInput`. `Some([cmd, ...args])` runs that
+	* exact command as the PTY child — no shell middleman, so the
+	* process exits cleanly when the agent does and the
+	* terminal-buffer's `terminal_exit` plugin hook reflects the
+	* agent's real exit status. Used by Orchestrator so a session
+	* with agent `python3` is just python3 in the PTY rather than
+	* bash-running-python3-as-a-subshell-command.
+	*/
+	command?: Array<string>;
+	/**
+	* Tab title for the terminal buffer. Defaults to `command[0]`
+	* (when `command` is set) or `"Terminal N"` (the historical
+	* auto-numbered title). If another terminal in the same window
+	* already uses the requested title, the host appends `" (k)"`
+	* to disambiguate. Empty string is treated the same as `None`.
+	*/
+	title?: string;
+	/**
+	* Extra environment variables to set in the spawned terminal's
+	* child process, on top of the inherited/activated env. Mirrors
+	* `CreateWindowWithTerminalOptions::env`. `None` (the default)
+	* adds nothing, so existing callers behave exactly as before.
+	*/
+	env?: { [key in string] : string };
+	/**
+	* Argv to run when this terminal is *restored* or *restarted*,
+	* instead of re-running `command`. The exact counterpart of
+	* `CreateWindowWithTerminalOptions::resume`, so an agent launched
+	* into an existing window rejoins its conversation on restart the
+	* same way one born in its own window does — a session started with
+	* `claude --session-id <id>` sets `resume` to
+	* `["claude", "--resume", "<id>"]`. `None` keeps `command` as the
+	* restore argv. The id is a plain argv element — never interpolated
+	* into a shell string.
+	*
+	* Setting `command` (with or without `resume`) also marks the
+	* terminal as a restorable *session* terminal, so it survives a
+	* workspace save even when `persistent` is false — the same
+	* exception `createWindowWithTerminal` relies on.
+	*/
+	resume?: Array<string>;
+	/**
+	* When set, the host mints an unforgeable capability token bound
+	* to the TARGET window (the active window, or `windowId` when
+	* set) and injects it into the spawned terminal as
+	* `FRESH_CMD_TOKEN` (alongside `FRESH_SESSION`). This lets an
+	* agent spawned into an *existing* window drive it by submitting
+	* scripts — the same capability a `createWindowWithTerminal`
+	* agent gets. `false` (the default) mints no token and injects
+	* nothing.
+	*
+	* The grant is all-or-nothing on purpose: a script can call
+	* anything the plugin API exposes, so a narrower list would
+	* describe a boundary that isn't there.
+	*/
+	allowScript?: boolean;
 };
 type CursorInfo = {
 	/**
@@ -595,6 +1304,13 @@ type CursorInfo = {
 		start: number;
 		end: number;
 	} | null;
+	/**
+	* 0-indexed line number of the cursor. `null` when the line index is
+	* unavailable — e.g. a huge file whose line scan hasn't completed, where
+	* the editor positions purely by byte offset. Plugins must treat `null`
+	* as "unknown", never as line 0.
+	*/
+	line: number | null;
 };
 type OverlayOptions = {
 	/**
@@ -626,6 +1342,19 @@ type OverlayOptions = {
 	*/
 	extendToLineEnd: boolean;
 	/**
+	* Whether to render with reverse video (fg/bg swapped). Used for
+	* block-style text carets in form controls, where a hardware
+	* cursor isn't available (modal overlays).
+	*/
+	reversed: boolean;
+	/**
+	* When `true`, `fg` is applied only on cells whose existing fg
+	* matches this overlay's resolved bg — i.e. a same-colour fg/bg
+	* collision. Lets a row-wide overlay stay legible on tokens that
+	* share the bg's colour without repainting unrelated tokens.
+	*/
+	fgOnCollisionOnly: boolean;
+	/**
 	* Optional URL for OSC 8 terminal hyperlinks.
 	* When set, the overlay text becomes a clickable hyperlink in terminals
 	* that support OSC 8 escape sequences.
@@ -635,11 +1364,11 @@ type OverlayOptions = {
 type OverlayColorSpec = [number, number, number] | string;
 type InlineOverlay = {
 	/**
-	* Start byte offset within the entry's text
+	* Start offset within the entry's text. See `unit`.
 	*/
 	start: number;
 	/**
-	* End byte offset within the entry's text (exclusive)
+	* End offset within the entry's text (exclusive). See `unit`.
 	*/
 	end: number;
 	/**
@@ -650,6 +1379,29 @@ type InlineOverlay = {
 	* Optional properties for this sub-range (e.g., click target metadata)
 	*/
 	properties?: Record<string, any>;
+	/**
+	* Unit for `start` / `end`. Defaults to `byte`.
+	*/
+	unit?: OffsetUnit;
+};
+type OffsetUnit = "byte" | "char";
+type StyledSegment = {
+	/**
+	* Verbatim text for this segment.
+	*/
+	text: string;
+	/**
+	* When set, the host emits an `InlineOverlay` covering this
+	* segment's text in the final entry.
+	*/
+	style?: Partial<OverlayOptions>;
+	/**
+	* Additional overlays inside this segment. Offsets are in
+	* the overlay's own `unit`, relative to the segment's start
+	* (NOT the final entry text); the host shifts them by the
+	* segment's position during concatenation.
+	*/
+	overlays?: Array<InlineOverlay>;
 };
 type GrammarInfoSnapshot = {
 	/**
@@ -681,6 +1433,1089 @@ type PluginAnimationKind = {
 	from: PluginAnimationEdge;
 	durationMs: number;
 	delayMs: number;
+};
+type HintEntry = {
+	/**
+	* The key chord, e.g. `"Tab"`, `"Alt+P"`, `"Esc"`.
+	*/
+	keys: string;
+	/**
+	* The human-readable label for the action.
+	*/
+	label: string;
+};
+type ButtonKind = "normal" | "primary" | "danger";
+type LabelAlign = "left" | "right";
+type Elide = "none" | "tail" | "head";
+type TreeNode = {
+	/**
+	* The pre-rendered row content (text + per-row overlays).
+	* The host renders this verbatim after the indent + disclosure
+	* prefix; plugin overlays are byte-shifted by the prefix
+	* length.
+	*/
+	text: TextPropertyEntry;
+	/**
+	* 0-based depth — controls leading indent (`depth * 2` spaces).
+	*/
+	depth: number;
+	/**
+	* When true, render a disclosure glyph (`▶` collapsed / `▼`
+	* expanded) and emit a hit area over it that fires the `expand`
+	* event. Leaf nodes (`false`) get no glyph and no expand hit;
+	* the row width occupies the full row.
+	*/
+	hasChildren: boolean;
+	/**
+	* Per-node checkbox state. Only rendered when the parent
+	* `Tree` has `checkable: true`. `None` = no checkbox glyph;
+	* `Some(true)` = `[v]`; `Some(false)` = `[ ]`. The plugin
+	* owns the truth — the host fires `widget_event { event_type:
+	* "toggle" }` and the plugin pushes the new state back via
+	* `WidgetMutation::SetCheckedKeys`.
+	*/
+	checked?: boolean | null;
+	/**
+	* Continuation lines rendered below the node's primary `text`
+	* line when the parent `Tree` has `item_height > 1`. Each entry
+	* is one screen row, indented to align under the primary line's
+	* body (past the indent + disclosure/checkbox prefix). The host
+	* renders at most `item_height - 1` of them and blank-pads a
+	* shorter node so every row in the tree is the same fixed height.
+	* Ignored when `item_height == 1`.
+	*/
+	extraLines?: Array<TextPropertyEntry>;
+	/**
+	* The span of `text` this row exists to show, in **chars**.
+	*
+	* A row wider than the panel is windowed by the host, and without this
+	* the window can only start at the head of the line — which is exactly
+	* where a search result's match usually is not (issue #1580). Naming the
+	* span lets the host rest the window on it instead, and the reader pans
+	* away from there.
+	*
+	* Chars rather than columns because that is the unit a plugin can count:
+	* it has the string, not the terminal's width table. The host converts.
+	* Out-of-range values are harmless — they resolve to the end of the text.
+	*/
+	windowAnchor?: TextWindowAnchor | null;
+	/**
+	* A button drawn at the row's tail: what this row is *for*, said on
+	* the row itself rather than only in a footer the eye has to travel
+	* to. `Some(label)` renders `[ label ]` against the panel's right
+	* edge and emits a hit area over it that fires the `action` event
+	* with the row's `index` and `key`; the keyboard reaches the same
+	* thing through the tree's `activate`.
+	*
+	* The button is pinned like the indent is pinned: it sits outside the
+	* window the body is fitted into, so a row too wide for the panel
+	* slides *under* its button rather than pushing it off the edge.
+	* Ignored on a bordered card (`card_borders` with `item_height > 1`),
+	* whose chrome has nowhere to put one.
+	*/
+	action?: string | null;
+	/**
+	* **A table row.** When the parent `Tree` declares `columns`, a node
+	* that carries cells is drawn from them — one per column, each fitted
+	* to its column at the width layout gives the tree and elided at the
+	* end its column says — instead of from `text`. A node with no cells
+	* (a group heading) is drawn from `text` across the whole row.
+	*/
+	cells?: Array<TableCell>;
+};
+type TextWindowAnchor = {
+	/**
+	* Chars at the head of the row that never move.
+	*
+	* A row's leading pieces are usually its *identity* rather than its
+	* content — a search result's `path:line` — and a window that slid them
+	* away left rows that could not be told apart. They stay put and the
+	* rest of the row slides under them, the same relationship the indent
+	* and checkbox glyphs already have with the body.
+	*/
+	pinned: number;
+	/**
+	* Char index, in the whole row, where the span the row exists to show
+	* starts. Must be at or after `pinned`; a span inside the pinned head is
+	* always visible anyway.
+	*/
+	start: number;
+	/**
+	* Length of the span, in chars. Zero is allowed and means a point.
+	*/
+	len: number;
+};
+type WidgetSpec = {
+	"kind": "row";
+	children: Array<WidgetSpec>;
+	key?: string | null;
+	/**
+	* When true, children that don't fit on one line reflow onto
+	* additional lines (growing the row's height) instead of being
+	* truncated. Children are never split — wrap happens at child
+	* boundaries — so wrap a logical group (e.g. a toggle + its
+	* accelerator) in a nested non-wrapping `Row` to keep it intact.
+	* Ignored when the row contains multi-line (block) children.
+	*/
+	wrap: boolean;
+	/**
+	* Settle a wrapping row's lines against its right edge: buttons
+	* flush right while they fit, wrapping from the left when they do
+	* not. Read only when `wrap` is set.
+	*
+	* The point is that the plugin does not have to know which of those
+	* two layouts it is getting — the host lays the row out at a width
+	* the plugin cannot see, and a guess made here is a guess about a
+	* frame that has not happened yet.
+	*/
+	justifyEnd: boolean;
+} | {
+	"kind": "col";
+	children: Array<WidgetSpec>;
+	key?: string | null;
+} | {
+	"kind": "hintBar";
+	entries: Array<HintEntry>;
+	key?: string | null;
+} | {
+	"kind": "toggle";
+	checked: boolean;
+	label: string;
+	focused: boolean;
+	/**
+	* Neither checked nor unchecked: renders a neutral `[-]` chip.
+	* Used for values that are unset and inherit from a lower
+	* config layer (issue #2345) — a definite `[ ]` would read as
+	* "the user turned this off". Defaults to `false`.
+	*/
+	indeterminate: boolean;
+	/**
+	* Form-style layout: render `label: [v]` (label first, chip
+	* after) instead of the default `[v] label`. In this layout
+	* the toggle's hit area covers only the chip, so clicks on
+	* the label don't flip the value. Defaults to `false`.
+	*/
+	labelFirst: boolean;
+	/**
+	* The label column a form's controls share, in display cells.
+	* `0` = no column alignment. Defaults to `0`.
+	*
+	* **It means something in both layouts, and not the same thing.**
+	* With `label_first`, it pads this toggle's own label so its chip
+	* lines up with its siblings' value cells. Chip-first, the toggle
+	* has no label in that column at all, so it indents the *chip*
+	* there instead — which is how `[v] Remember this machine` sits
+	* under the fields above it rather than at the panel's edge. A
+	* chip-first toggle in a panel that sets a `label_width` therefore
+	* moves right by that much plus the `: ` its siblings spend;
+	* before this field was read on that path it stayed flush left.
+	*/
+	labelWidth: number;
+	/**
+	* The keyboard accelerator's letter, underlined where it first
+	* appears in `label` (case-insensitively) — the classic menu-bar
+	* mnemonic, so `Alt+L` reads as the `l` in `Files`. Absent, or a
+	* letter the label does not contain, underlines nothing.
+	*/
+	mnemonic?: string | null;
+	key?: string | null;
+} | {
+	"kind": "number";
+	/**
+	* Initial value. Read at first render only; instance state
+	* takes over thereafter.
+	*/
+	value: number;
+	/**
+	* Inclusive lower bound. Values clamp to it when set.
+	*/
+	min?: number | null;
+	/**
+	* Inclusive upper bound. Values clamp to it when set.
+	*/
+	max?: number | null;
+	/**
+	* Amount added / subtracted per step. Defaults to `1`.
+	*/
+	step: number;
+	/**
+	* Render the value as an integer (no decimal point). The
+	* value is still carried as `f64`; only the display is
+	* truncated. Defaults to `false`.
+	*/
+	integer: boolean;
+	/**
+	* Render the value as a percentage: display is `value * 100`
+	* suffixed with `%` (so a stored `0.25` shows as `25%`).
+	* Mirrors the Settings UI's float-as-percent controls.
+	* Defaults to `false`.
+	*/
+	percent: boolean;
+	/**
+	* Optional label rendered before the value cell. Empty =
+	* omitted.
+	*/
+	label?: string;
+	/**
+	* Whether this widget has visual focus. Initial-only once
+	* the host owns focus (same as `Toggle`).
+	*/
+	focused: boolean;
+	/**
+	* Pad the label to this display width so a column of
+	* controls aligns their value cells. `0` = no padding.
+	*/
+	labelWidth: number;
+	key?: string | null;
+} | {
+	"kind": "dropdown";
+	/**
+	* The selectable options, in display order.
+	*/
+	options: Array<string>;
+	/**
+	* Initial selected index into `options`. Read at first
+	* render only; instance state takes over thereafter.
+	* Clamped to `[0, options.len())`.
+	*/
+	selectedIndex: number;
+	/**
+	* Optional label rendered before the value button. Empty =
+	* omitted.
+	*/
+	label?: string;
+	/**
+	* Whether this widget has visual focus. Initial-only once
+	* the host owns focus.
+	*/
+	focused: boolean;
+	/**
+	* Pad the label to this display width so a column of
+	* controls aligns their value buttons. `0` = no padding.
+	*/
+	labelWidth: number;
+	/**
+	* Whether the option list is expanded inline below the value
+	* button (`▲` arrow + one row per visible option). Closed
+	* (`▼`) by default.
+	*/
+	open: boolean;
+	/**
+	* First visible option row when `open` and the list is
+	* taller than its window. Defaults to `0`.
+	*/
+	scrollOffset: number;
+	key?: string | null;
+} | {
+	"kind": "radio";
+	/**
+	* The selectable options, in display order.
+	*/
+	options: Array<string>;
+	/**
+	* Initial selected index into `options`. Read at first render
+	* only; instance state takes over thereafter. Clamped to
+	* `[0, options.len())`.
+	*/
+	selectedIndex: number;
+	/**
+	* Optional label rendered before the options. Empty = omitted.
+	*/
+	label?: string;
+	/**
+	* Whether this widget has visual focus. Initial-only once the
+	* host owns focus.
+	*/
+	focused: boolean;
+	/**
+	* Pad the label to this display width so a column of controls
+	* aligns their option cells. `0` = no padding.
+	*/
+	labelWidth: number;
+	key?: string | null;
+} | {
+	"kind": "dualList";
+	/**
+	* The full universe of selectable options.
+	*/
+	options: Array<DualListOption>;
+	/**
+	* Initial ordered set of included option values. Seed only;
+	* instance state takes over after first render.
+	*/
+	included: Array<string>;
+	/**
+	* Option values owned by a sibling list — filtered out of
+	* this list's Available column so the two never overlap.
+	*/
+	excluded: Array<string>;
+	/**
+	* Optional label rendered above the columns. Empty =
+	* omitted.
+	*/
+	label?: string;
+	/**
+	* Whether this widget has visual focus. Initial-only once
+	* the host owns focus.
+	*/
+	focused: boolean;
+	/**
+	* Which column the cursor sits in: `true` = Included,
+	* `false` = Available. Seed only, like `included` — host
+	* instance state takes over after first render. Hosts that
+	* drive the control themselves (Settings) keep re-supplying
+	* it so the rendered cursor tracks their own state.
+	*/
+	activeIncluded: boolean;
+	/**
+	* Cursor row within the Available column. Seed only (see
+	* `active_included`).
+	*/
+	availableCursor: number;
+	/**
+	* Cursor row within the Included column. Seed only (see
+	* `active_included`).
+	*/
+	includedCursor: number;
+	/**
+	* Optional one-line key hint rendered under the columns
+	* (e.g. `↑↓:Move  Shift+←→:Add/Remove`). Empty = omitted.
+	* The control's keys are not guessable from its shape, so
+	* hosts are expected to supply their own localized copy.
+	*/
+	hint?: string;
+	/**
+	* Number of body rows the columns occupy. Plugin computes
+	* from its viewport.
+	*/
+	visibleRows: number;
+	key?: string | null;
+} | {
+	"kind": "button";
+	label: string;
+	focused: boolean;
+	intent: ButtonKind;
+	key?: string | null;
+	/**
+	* When true, the button renders in a muted style, is dropped
+	* from the Tab cycle, and clicks on it are ignored. Use for
+	* actions that aren't currently available against the
+	* surrounding state (e.g. "Archive" on the base session). The
+	* button still occupies its layout cell so the surrounding
+	* row doesn't reshuffle when the disabled flag flips.
+	*/
+	disabled: boolean;
+	/**
+	* When false, the button is dropped from the Tab cycle (but
+	* still renders and stays clickable). Used for radio-style
+	* groups — a row of buttons where only the *active* option
+	* should be a Tab stop and ←/→ moves the selection within
+	* the group, so Tab advances one stop per group rather than
+	* one stop per option. Defaults to true (ordinary buttons
+	* are tabbable).
+	*/
+	focusable: boolean;
+	/**
+	* Render the label alone — no `[ ]` frame, no focus-marker
+	* gutter — turning the button into a bare *icon affordance*
+	* (a `×` close glyph, a `▾` chevron) rather than a framed
+	* action. Use it where the glyph itself is the control and a
+	* frame would read as clutter; keep the default `false` for
+	* anything with a word on it.
+	*
+	* This controls layout only; `hover_style` controls how the
+	* button looks under the pointer.
+	*/
+	bare: boolean;
+	/**
+	* Stretch the button across the full width it is laid out in:
+	* the panel's content width, its share of an enclosing `Row`,
+	* or the width an anchored popup settled on.
+	*
+	* This exists because focus / hover paint the button's *own*
+	* cells: a natural-width button leaves the rest of its row
+	* unhighlighted even when the surrounding container pads the
+	* row out (a `LabeledSection` pads every child to its inner
+	* width). Dropdown and context-menu entries are rows of a
+	* menu, not free-standing actions, so their highlight has to
+	* span the row.
+	*
+	* **It is a width, not a longer label.** The host sizes the
+	* button's box to its content and lets the enclosing column
+	* stretch it, so the label stays the label and how wide the
+	* row is stays layout's answer — including an answer nobody
+	* can predict, like a dock the user just dragged. It used to
+	* be spelled by padding the label with spaces out to a width
+	* the caller had to supply, which is why it once carried a
+	* warning against using it inside an anchored popup that hugs
+	* its content: a box sized by its own padded text cannot hug.
+	* A box sized by its content can, and the stretch is then what
+	* widens every row to the widest one — so a menu no longer
+	* pads its labels to align them.
+	*
+	* A label too long for the width it is given is truncated at
+	* the tail with an `…`.
+	*/
+	fullWidth: boolean;
+	/**
+	* Style applied while the pointer is over this button. `None`
+	* (the default) leaves it looking the same hovered as not.
+	*
+	* Hover is host state — it changes with mouse motion and no
+	* plugin round-trip — so the plugin declares the *appearance*
+	* once in the spec and the host applies it as the pointer
+	* moves. Nothing crosses the plugin bridge on a hover.
+	*
+	* It outranks focus styling while both apply: the pointer is
+	* the more immediate signal, and the one the user is actively
+	* driving.
+	*
+	* For a close glyph, `ui.tab_close_hover_fg` is the editor's
+	* shared "close affordance under the pointer" key — the tab
+	* `×` and the file explorer's `×` both read it, so a plugin
+	* naming it gets the same highlight users already know.
+	*
+	* `Button` is the first kind to carry this; other widget kinds
+	* adopt it with the same field plus a `ctx.is_hovered(key)`
+	* check in their renderer.
+	*/
+	hoverStyle?: Partial<OverlayOptions>;
+	/**
+	* How the button looks at rest — not focused, not hovered,
+	* not disabled. `None` (the default) keeps the look its
+	* `intent` gives it.
+	*
+	* The sibling of `hover_style`, and the answer to the same
+	* question one state earlier: `hover_style` could say what a
+	* control looks like under the pointer, but nothing could say
+	* that it is a control at all. A bare button is just its
+	* label, so without this the only way to mark a word as
+	* clickable was to spend a colour on it — and `intent` offers
+	* three fixed looks, none of them an underline.
+	*
+	* Focus, hover and disabled each still win over it, in that
+	* order of immediacy.
+	*/
+	style?: Partial<OverlayOptions>;
+} | {
+	"kind": "spacer";
+	cols: number;
+	flex: boolean;
+	key?: string | null;
+} | {
+	"kind": "divider";
+	/**
+	* Glyph repeated across the full width. Defaults to `─`.
+	*/
+	ch: string;
+	/**
+	* Optional whole-rule styling (e.g. a dim `fg`). Same shape as a
+	* styled segment's `style`.
+	*/
+	style?: Partial<OverlayOptions>;
+	key?: string | null;
+} | {
+	"kind": "list";
+	items: Array<TextPropertyEntry>;
+	/**
+	* Optional parallel array of per-item widget specs. When
+	* non-empty it **overrides** `items`: each entry is rendered
+	* via the normal widget renderer into a multi-row block
+	* (e.g. a `LabeledSection` for a rounded "card"/"pill"), and
+	* the list lays items out, selects, scrolls, and routes
+	* clicks in *item* units — one card per logical item,
+	* regardless of how many terminal rows it occupies. All
+	* cards share a uniform height (the tallest item's row count;
+	* shorter items pad). `item_keys` / `selected_index` are
+	* still indexed per item. Interactive widgets nested inside a
+	* card aren't routed yet — the whole card is one `select`
+	* hit. Leave empty for the classic one-row-per-`items` list.
+	*/
+	itemSpecs?: Array<WidgetSpec>;
+	itemKeys: Array<string>;
+	selectedIndex: number;
+	/**
+	* Number of rows of the panel's available height the list
+	* should occupy. `None` (omitted) = auto: the host sizes the
+	* window from the panel height it already knows, so the
+	* plugin never re-derives layout arithmetic. An explicit
+	* value pins the window to that many rows, exactly as
+	* before. (Legacy fallback when the host has no height for
+	* the surface: 20 rows.)
+	*/
+	visibleRows?: number | null;
+	/**
+	* Whether `Tab` / `Shift+Tab` will land focus on this
+	* list. Defaults to `true` (lists are normal tabbable
+	* widgets). Picker-style usage typically sets this to
+	* `false` so Tab moves between the filter input and
+	* the action buttons, while Up/Down on the focused
+	* filter still forwards to the list via host smart-key
+	* dispatch.
+	*/
+	focusable: boolean;
+	/**
+	* Typing jumps the selection to the next item whose text starts
+	* with what was typed (the listbox pattern's type-ahead). Off by
+	* default: a list that is a command surface — Git Log's `q`, a
+	* dock's single-key actions — binds those letters in its mode, and
+	* the focused widget is asked first. Turn it on for a list of names
+	* to find, such as a file browser.
+	*/
+	typeAhead: boolean;
+	key?: string | null;
+} | {
+	"kind": "tree";
+	nodes: Array<TreeNode>;
+	itemKeys: Array<string>;
+	selectedIndex: number;
+	/**
+	* Rows of the panel's available height the tree occupies.
+	* `None` (omitted) = auto from the host-known panel height;
+	* an explicit value pins the window as before. (Legacy
+	* fallback when the host has no height: 20 rows.)
+	*/
+	visibleRows?: number | null;
+	/**
+	* Initial-only set of expanded item keys. Once the widget
+	* has rendered, the host's instance-state `expanded_keys`
+	* is authoritative; updating this field on subsequent specs
+	* has no effect (use `WidgetMutation::SetExpandedKeys` to
+	* override host state).
+	*/
+	expandedKeys: Array<string>;
+	/**
+	* When true, every node with `checked: Some(_)` renders a
+	* `[v]` / `[ ]` glyph and emits a `toggle` hit area over
+	* the glyph. Click on the glyph fires `widget_event {
+	* event_type: "toggle", payload: { key, checked: <new> } }`;
+	* the plugin updates its model and pushes the new state
+	* back via `WidgetMutation::SetCheckedKeys`.
+	*/
+	checkable: boolean;
+	/**
+	* Fixed number of screen rows each node occupies. `1` (the
+	* default) is the classic single-line tree. A larger value
+	* renders every node as a card of that many rows — the
+	* node's primary `text` plus its `extra_lines`, blank-padded
+	* to this height. Windowing/scroll stay node-based (the node
+	* budget becomes `visible_rows / item_height`), so all
+	* existing single-line trees are unaffected.
+	*/
+	itemHeight: number;
+	/**
+	* When true (and `item_height > 1`), each *card* node — a
+	* leaf carrying `extra_lines` and no checkbox — renders
+	* inside a rounded border (`╭─…─╮` / `╰─…─╯` spanning the
+	* panel width), taking `item_height + 2` rows: top border,
+	* `item_height` content rows, bottom border. Non-card nodes
+	* (e.g. folder headers) render as plain single rows instead
+	* of being blank-padded to the card height. Restores the
+	* bordered-pill look the Orchestrator dock's card density
+	* had before it moved to a tree (issue #2703). Scroll and
+	* selection stay node-based; rows per node just vary.
+	*/
+	cardBorders: boolean;
+	/**
+	* Columns of indent per depth level. `2` (the default) is the
+	* classic tree step. A panel only a couple of dozen columns wide
+	* that nests several levels deep can drop to `1` and spend those
+	* columns on node text instead — each level is still marked by
+	* the disclosure glyph (or the blank standing in for one).
+	*/
+	indentCols: number;
+	/**
+	* When true, a click anywhere on a node with children toggles its
+	* expansion (and selects it), not only a click on the disclosure
+	* glyph. The toggle fires `expand` with `{ index, key, expanded }`.
+	*/
+	toggleOnClick: boolean;
+	/**
+	* **A table.** Columns declared here turn every node that carries
+	* `cells` into a row of them: the host measures the cells, fits the
+	* columns to the width layout gives the tree (the widest gives
+	* first), elides each cell at its column's end, and draws a header
+	* row of the titles above the tree. Empty (default): a plain tree.
+	*/
+	columns?: Array<TableColumn>;
+	key?: string | null;
+} | {
+	"kind": "text";
+	/**
+	* Initial text. Spec value is read at first render only;
+	* instance state takes over thereafter.
+	*/
+	value: string;
+	/**
+	* Initial byte-offset cursor within `value`. Negative
+	* (encoded as `i32` in JSON) means "no cursor" — clamped
+	* to `[0, value.len()]` host-side.
+	*/
+	cursorByte: number;
+	/**
+	* Whether this widget has visual focus.
+	*/
+	focused: boolean;
+	/**
+	* Optional label rendered before / above the editing
+	* region. Empty = omitted.
+	*/
+	label?: string;
+	/**
+	* Placeholder shown when unfocused and `value` is empty.
+	*/
+	placeholder?: string | null;
+	/**
+	* Number of visible rows of editing region. `0` falls back
+	* to `1` (single-line). `1` = single-line behaviour;
+	* `>= 2` = multi-line behaviour. See the type-level doc
+	* for the per-mode semantics.
+	*/
+	rows: number;
+	/**
+	* Visible column width. `0` = auto-fit (single-line) or
+	* panel width (multi-line). When set, single-line
+	* head-truncates with `…` and multi-line tail-truncates
+	* per-line.
+	*/
+	fieldWidth: number;
+	/**
+	* Single-line soft cap on visible chars after the
+	* `field_width` pad. `0` = no cap. Ignored when `rows > 1`.
+	*/
+	maxVisibleChars: number;
+	/**
+	* Stretch the visible field to fill the available
+	* width of the enclosing container. Overrides
+	* `field_width` when set: the renderer computes
+	* `panel_width - label_overhead - bracket_overhead` as
+	* the effective visible width. Multi-line widgets
+	* already fill the panel width by default; this flag is
+	* most useful for single-line inputs inside a
+	* `LabeledSection` or a flexible row.
+	*/
+	fullWidth: boolean;
+	/**
+	* Optional completion candidates. When non-empty AND
+	* `label` is non-empty (the chrome trigger), the
+	* renderer paints a popup directly under the input,
+	* inside a unified box: the input's normal `╰─...─╯`
+	* bottom border becomes a dimmed `┄` separator, the
+	* labeled section's side borders extend down through
+	* the candidate rows, and a single `╰─...─╯` bottom
+	* closes the whole block. Candidates render left-
+	* aligned with the input's text (the position right
+	* after `[`), with the host-managed selected index
+	* highlighted.
+	*
+	* Smart-key dispatch on a focused Text-with-completions:
+	* Up/Down moves selection (host-internal, no event),
+	* Tab fires `completion_accept` with the selected
+	* candidate, Enter / Escape fire `completion_dismiss`
+	* (the dispatcher's normal "Enter focus-advance / Esc
+	* close panel" only runs once the popup is closed).
+	*
+	* Plugins push candidates in response to the text
+	* widget's `change` event via
+	* `WidgetMutation::SetCompletions`. An empty `items`
+	* closes the popup.
+	*/
+	completions?: Array<string | CompletionItem>;
+	/**
+	* How many candidate rows the popup paints at once
+	* when it opens. Excess candidates stay reachable
+	* via Up/Down (host auto-scrolls to keep selection
+	* in view) or the mouse wheel; a thumb glyph paints
+	* in the right edge of the popup whenever there's
+	* more to scroll. `0` (default) falls back to `5`.
+	*/
+	completionsVisibleRows: number;
+	/**
+	* A multi-line field that **grows with its text**: the smallest
+	* number of editing rows it shows (`rows` when `0`). Only read when
+	* `max_rows` is set.
+	*/
+	minRows: number;
+	/**
+	* A multi-line field that **grows with its text**: when `> 0`, the
+	* editing region is as tall as its value wraps to — at the width
+	* layout actually gives it — between `min_rows` and this, and
+	* scrolls (keeping its caret in view) past it. `0` (default): the
+	* region is `rows` tall, as before.
+	*/
+	maxRows: number;
+	/**
+	* Paint the caret as a REVERSED block cell inside the row
+	* (in addition to publishing the hardware-cursor position).
+	* Modal form surfaces (e.g. Settings) use this — a hardware
+	* cursor isn't shown over a modal, so the block cell is the
+	* only visible caret. Defaults to `false`.
+	*/
+	blockCaret: boolean;
+	/**
+	* Selection byte range within `value` (`start`, `end`), shown
+	* with the selection background while the widget is focused.
+	* `-1` for either end = no selection. Seed-only, like
+	* `cursor_byte`: once host-owned instance state exists, the
+	* editor's own selection wins. Mirrors `Number`'s
+	* `edit_sel_start`/`edit_sel_end`.
+	*/
+	selStart: number;
+	selEnd: number;
+	/**
+	* Form label-column width. When `> 0` (and `label` is set) the
+	* single-line field pads the label to this column and separates
+	* it from the value with `: `, so a column of `Text`, `Toggle`,
+	* `Number`, and `Dropdown` controls aligns their value cells
+	* (the Settings entry dialog sets it to the page's max label
+	* width). `0` (default) keeps the compact `label [value]` form
+	* plugins get by default. Clamped to keep the cell on-screen on
+	* narrow surfaces.
+	*/
+	labelWidth: number;
+	/**
+	* Reject every mutating operation (typing, Backspace/Delete,
+	* Cut, Paste) while keeping caret motion, selection, and Copy.
+	* Implied by `markdown`.
+	*/
+	readOnly: boolean;
+	/**
+	* Render `value` as a markdown *document* (multi-line only,
+	* `rows > 1`): the host renders it through the same markdown
+	* engine as LSP hover docs — headings, emphasis, inline code,
+	* links, syntax-highlighted fences — word-wrapped to the
+	* widget's width. The caret, selection, and Copy operate on
+	* the rendered plain text, so what you copy is what you see.
+	* Markdown mode is **forcibly read-only**: the value only
+	* changes via a spec update.
+	*/
+	markdown: boolean;
+	/**
+	* A single-line field that offers a list of values to pick from as
+	* well as free text — a combo box (the ARIA combobox pattern). Drawn
+	* with a `▼` in the last cell inside its `]` (`▲` while its
+	* completion list is open), so the field says it has a list before
+	* it is focused. The list itself is still the plugin's
+	* `completions`: with the list closed, ↓ / Alt+↓ or a press on the
+	* arrow fires `completion_request`, which the plugin answers with
+	* `setCompletions`; a press on the arrow with the list open closes
+	* it (`completion_dismiss`). Opening on focus is left out on
+	* purpose — a list that opens as a form is walked covers the fields
+	* under it. Defaults to `false`.
+	*/
+	combo: boolean;
+	key?: string | null;
+} | {
+	"kind": "labeledSection";
+	/**
+	* Legend text printed in the top border. Empty = no
+	* legend (the top border becomes one unbroken line).
+	*/
+	label: string;
+	/**
+	* The single wrapped widget. Boxed because `WidgetSpec`
+	* is recursive.
+	*/
+	child: WidgetSpec;
+	/**
+	* When this section is a Block child of a Row, request
+	* `width_pct` percent of the row's `panel_width` instead
+	* of the equal-split default. Multiple siblings with
+	* `width_pct` set sum to ≤ 100; the remainder splits
+	* equally among siblings without an explicit width.
+	* Out-of-range values (0 or > 100) fall back to the
+	* equal-split path.
+	*/
+	widthPct?: number | null;
+	/**
+	* When this section is a Block child of a Row, request exactly
+	* this many columns. Takes precedence over `width_pct`.
+	*
+	* A percent cannot express "a third of the row": the integer
+	* rounding does not divide, so three equal siblings either
+	* overflow the panel — and the host wraps the last one onto a
+	* line of its own — or leave a ragged remainder that all lands
+	* on one side. Columns are what a caller with a measure in mind
+	* actually has, and asking in them is exact.
+	*/
+	widthCols?: number | null;
+	key?: string | null;
+	/**
+	* How the section's own chrome — its border and its legend —
+	* looks while `key` is the hovered widget.
+	*
+	* A section emits no hit area of its own, so it never becomes
+	* the hovered widget by being pointed at. Give it the key of
+	* the control inside it and the frame answers with that
+	* control: a card whose rows share one key lights as a card
+	* rather than one row at a time.
+	*/
+	hoverStyle?: Partial<OverlayOptions>;
+} | {
+	"kind": "windowEmbed";
+	/**
+	* Numeric editor-window id, matching `WindowId(N).0`.
+	* `0` (or any unknown id) renders empty placeholder
+	* rows without dispatching the per-window render.
+	* `u32` rather than `u64` to keep the TS binding a
+	* plain `number`; window ids never exceed 4B in
+	* practice.
+	*/
+	windowId: number;
+	/**
+	* Number of visible rows the embed should occupy.
+	*/
+	rows: number;
+	key?: string | null;
+} | {
+	"kind": "label";
+	text: string;
+	style?: Partial<OverlayOptions>;
+	/**
+	* Indent into the field column of a form whose controls share
+	* this label width. `0` = flush left.
+	*/
+	labelWidth: number;
+	/**
+	* Two or more styled runs on the one row — a state glyph in the
+	* state's colour, then the name it belongs to. When non-empty
+	* these replace `text`, exactly as they do on a
+	* `TextPropertyEntry`; `style` still covers the whole row.
+	* Without this a plugin needing two inks on a line has to drop
+	* to `Raw`, which is a list of whole rows and no longer a label.
+	*/
+	segments?: Array<StyledSegment>;
+	/**
+	* Break the text across rows instead of clipping it, at the width
+	* layout settles on. Continuation rows start at the line's own
+	* leading indent — the marker gutter and `label_width` count, so a
+	* wrapped field hint stays inside the field column — and a word too
+	* long for a row of its own is broken rather than run off the edge.
+	*
+	* The alternative is the plugin wrapping the prose itself, which
+	* means deciding the width, which is layout's answer and not the
+	* plugin's: see `fresh_ui::desc::Wrap`.
+	*/
+	wrap: boolean;
+	/**
+	* How the row marks itself when it does not fit. See [`Elide`].
+	* Ignored when `wrap` is set.
+	*/
+	elide: Elide;
+} | {
+	"kind": "raw";
+	entries: Array<TextPropertyEntry>;
+	key?: string | null;
+} | {
+	"kind": "overlay";
+	child: WidgetSpec;
+	key?: string | null;
+} | {
+	"kind": "component";
+	child: WidgetSpec;
+	key?: string | null;
+} | {
+	"kind": "popup";
+	child: WidgetSpec;
+	key?: string | null;
+	/**
+	* Anchor `[row, col]` in the panel's inner coordinates the
+	* popup drops from (the host resolves the final screen rect
+	* — opening below the anchor, flipping above near the frame
+	* edge, clamped on screen). `None` anchors at the popup's
+	* own position in the tree.
+	*/
+	anchor?: [number, number] | null;
+	/**
+	* When true, the popup escapes the panel's clipping and is
+	* painted at screen level (what the dropdown pop-over does);
+	* false keeps it panel-clipped like `Overlay`.
+	*/
+	screenSpace: boolean;
+};
+type WidgetPanelOptions = {
+	/**
+	* When the focus key names no tabbable widget, fall back to the
+	* first one.
+	*
+	* True is the historical behaviour and stays the default. A panel
+	* for which *nothing focused* is a real resting state must say so:
+	* otherwise clearing focus does not clear it, because the next
+	* repaint silently re-seeds it onto whatever happens to be first.
+	* The plugin's own record of focus then disagrees with the host's,
+	* and a key meant for no one is delivered to that widget — on the
+	* welcome screen, leaving its file finder put focus on "Show this
+	* screen on startup", so the next Space turned the page off with
+	* nothing on screen to say why.
+	*
+	* `None` is what every plugin written before this field said, and
+	* reads as `true`.
+	*/
+	autoFocusFirst?: boolean;
+	/**
+	* The panel is a *page*: its whole content scrolls together in a
+	* window the host owns, the way a document does, rather than each
+	* list windowing itself to the panel's height. Lists and text areas
+	* inside a page take their natural height. The arrow and page keys
+	* scroll it when no widget takes them, the wheel and its scrollbar
+	* move it, and `scrollToWidget` moves it to a widget by key.
+	*
+	* A buffer-mounted panel only; the dock and the floating panels
+	* window their lists. Unspecified reads as `false`.
+	*/
+	page?: boolean;
+	/**
+	* Keep this panel's focus and the reader's place on the same thing.
+	*
+	* For a [`page`](WidgetPanelOptions::page) — a document laid out by
+	* widgets, in one window the host scrolls — focus and where the reader is
+	* are two answers
+	* to one question: what am I looking at. Left independent they contradict
+	* each other, and the contradiction is not cosmetic: Tab moves focus while
+	* the page stays three cards above, and a movement key moves the page
+	* while Enter still fires whatever the last Tab left focused — off screen,
+	* unasked for.
+	*
+	* Saying so makes the host maintain both directions. The movement keys
+	* (`Up`/`Down`, the page keys, `Home`/`End`) move a *reading row* through
+	* the page's content instead of scrolling the window, and focus goes to
+	* the widget on the row it lands on — or to nothing, when the row carries
+	* none. A focus move (Tab, Shift+Tab, a plugin's `setFocusKey`) puts the
+	* reader on the focused widget's own region, and the window follows
+	* minimally, so a Tab between two controls of one card does not move the
+	* page under them.
+	*
+	* "Nothing focused" is a state this option produces constantly — most rows
+	* of a page are prose — so a panel declaring it almost certainly wants
+	* `autoFocusFirst: false` too, and the Tab ring seeds from the reader
+	* rather than from the top of the document.
+	*
+	* `None` reads as `false`: every panel written before this field keeps
+	* focus and the window independent.
+	*
+	* It makes `autoFocusFirst` false whatever the panel said — see
+	* [`WidgetPanelOptions::auto_focus_first`]. The pair is not a
+	* setting with two useful values; it is one broken combination, so
+	* it is not representable rather than advised against.
+	*/
+	focusFollowsCursor?: boolean;
+};
+type ScrollAlign = "top" | "minimal";
+type WidgetAction = {
+	"kind": "focusAdvance";
+	delta: number;
+} | {
+	"kind": "activate";
+} | {
+	"kind": "selectMove";
+	delta: number;
+} | {
+	"kind": "textInputKey";
+	key: string;
+} | {
+	"kind": "textInputChar";
+	text: string;
+} | {
+	"kind": "key";
+	key: string;
+};
+type WidgetMutation = {
+	"kind": "setValue";
+	widgetKey: string;
+	value: string;
+	cursorByte?: number | null;
+} | {
+	"kind": "setCompletions";
+	widgetKey: string;
+	items: Array<string | CompletionItem>;
+} | {
+	"kind": "setChecked";
+	widgetKey: string;
+	checked: boolean;
+} | {
+	"kind": "setSelectedIndex";
+	widgetKey: string;
+	index: number;
+} | {
+	"kind": "setNumber";
+	widgetKey: string;
+	value: number;
+} | {
+	"kind": "setDropdown";
+	widgetKey: string;
+	index: number;
+} | {
+	"kind": "setDualIncluded";
+	widgetKey: string;
+	included: Array<string>;
+} | {
+	"kind": "setItems";
+	widgetKey: string;
+	items: Array<TextPropertyEntry>;
+	itemKeys: Array<string>;
+} | {
+	"kind": "setExpandedKeys";
+	widgetKey: string;
+	keys: Array<string>;
+} | {
+	"kind": "setCheckedKeys";
+	widgetKey: string;
+	checked: boolean;
+	keys: Array<string>;
+} | {
+	"kind": "appendTreeNodes";
+	widgetKey: string;
+	newNodes: Array<TreeNode>;
+	newItemKeys: Array<string>;
+} | {
+	"kind": "setRawEntries";
+	widgetKey: string;
+	entries: Array<TextPropertyEntry>;
+} | {
+	"kind": "setFocusKey";
+	widgetKey: string;
+};
+type SearchTakeResult = {
+	/**
+	* Matches discovered since the previous take()
+	*/
+	matches: Array<GrepMatch>;
+	/**
+	* Whether the producer has finished (no more matches will arrive)
+	*/
+	done: boolean;
+	/**
+	* Total number of matches the producer has emitted across all batches
+	* (including ones already drained on prior take() calls)
+	*/
+	totalSeen: number;
+	/**
+	* Whether the producer stopped early because it hit `maxResults`
+	*/
+	truncated: boolean;
+	/**
+	* Producer error, if any (e.g., invalid regex). When set, `done` is also true.
+	*/
+	error?: string | null;
+};
+interface SearchHandle {
+	searchId: number;
+	take(): SearchTakeResult;
+	cancel(): void;
+}
+type ReplaceResult = {
+	/**
+	* Number of replacements made
+	*/
+	replacements: number;
+	/**
+	* Buffer ID of the edited buffer
+	*/
+	bufferId: number;
+};
+type AuthorityPath = {
+	kind: "authority";
+	value: string;
 };
 type AuthorityFilesystem = {
 	kind: "local";
@@ -768,9 +2603,25 @@ type CreateVirtualBufferInExistingSplitOptions = {
 	*/
 	lineWrap?: boolean;
 	/**
-	* Initial content entries with optional properties
+	* Initial content as **spans, concatenated verbatim** — a span is a run
+	* of text with optional styling, not a line. Nothing inserts newlines
+	* for you, so `[{text:"a"},{text:"b"}]` is the single line `ab`. Include
+	* `\n` yourself — `[{text:"a\n"},{text:"b\n"}]` is two lines.
+	*
+	* If you are an agent putting text in front of a human, prefer writing a
+	* file and opening it (`splitWindow({ file })` /
+	* `openFileInSplit(splitId, path)`): you get syntax highlighting, search,
+	* save, and ANSI escape codes rendered as colour, none of which a virtual
+	* buffer gives you. Virtual buffers are for plugin-owned panels —
+	* ephemeral, styled per span, driven by a mode's keybindings.
 	*/
 	entries?: Array<TextPropertyEntry>;
+	/**
+	* Initial cursor line (0-indexed). Applied to the new buffer *before*
+	* it becomes the active buffer; see the matching field on
+	* `CreateVirtualBufferOptions` for the rationale.
+	*/
+	initialCursorLine?: number;
 };
 type CreateVirtualBufferInSplitOptions = {
 	/**
@@ -790,7 +2641,11 @@ type CreateVirtualBufferInSplitOptions = {
 	*/
 	ratio?: number;
 	/**
-	* Split direction: "horizontal" or "vertical"
+	* Split direction: `"horizontal"` or `"vertical"`.
+	*
+	* The name describes the **divider**, not the arrangement:
+	* `"vertical"` puts the panes side by side (a vertical divider between
+	* them), `"horizontal"` stacks them. Same convention as `splitWindow`.
 	*/
 	direction?: string;
 	/**
@@ -818,7 +2673,17 @@ type CreateVirtualBufferInSplitOptions = {
 	*/
 	before?: boolean;
 	/**
-	* Initial content entries with optional properties
+	* Initial content as **spans, concatenated verbatim** — a span is a run
+	* of text with optional styling, not a line. Nothing inserts newlines
+	* for you, so `[{text:"a"},{text:"b"}]` is the single line `ab`. Include
+	* `\n` yourself — `[{text:"a\n"},{text:"b\n"}]` is two lines.
+	*
+	* If you are an agent putting text in front of a human, prefer writing a
+	* file and opening it (`splitWindow({ file })` /
+	* `openFileInSplit(splitId, path)`): you get syntax highlighting, search,
+	* save, and ANSI escape codes rendered as colour, none of which a virtual
+	* buffer gives you. Virtual buffers are for plugin-owned panels —
+	* ephemeral, styled per span, driven by a mode's keybindings.
 	*/
 	entries?: Array<TextPropertyEntry>;
 	/**
@@ -828,6 +2693,14 @@ type CreateVirtualBufferInSplitOptions = {
 	* `docs/internal/tui-editor-layout-design.md` Section 2.
 	*/
 	role?: string;
+	/**
+	* Whether the buffer is user-scrollable (default: true). Set to
+	* `false` for self-managing widget panels (those whose List/Tree
+	* owns its own scroll window): it suppresses the buffer scrollbar
+	* and pins the viewport so a drag can't push the panel chrome
+	* off-screen and reveal empty space below.
+	*/
+	scrollable?: boolean;
 };
 type CreateVirtualBufferOptions = {
 	/**
@@ -859,9 +2732,96 @@ type CreateVirtualBufferOptions = {
 	*/
 	hiddenFromTabs?: boolean;
 	/**
-	* Initial content entries with optional properties
+	* Open as a tab without taking the view (default: false).
+	*
+	* Creating a virtual buffer otherwise makes it the active buffer, and
+	* there is no quiet way back: switching away afterwards is a second
+	* visible switch, and the layout the panel composed while it briefly
+	* held the pane is not the one it gets later. Set this when the buffer
+	* is one the editor offers rather than one the reader asked for — a
+	* startup page beside a restored session — and it appears in the tab
+	* bar with the current buffer left alone.
+	*
+	* Ignored together with `hiddenFromTabs`, which has no tab bar to be
+	* background in.
+	*/
+	background?: boolean;
+	/**
+	* Current-line highlight for this buffer (default: follow the editor
+	* setting). Pass `false` for a page whose rows are laid out by a widget
+	* panel — the caret's line means nothing to the reader there, and a
+	* lit band across a centred wordmark is noise.
+	*/
+	highlightCurrentLine?: boolean;
+	/**
+	* Whether the buffer is user-scrollable (default: true). `false` for a
+	* buffer a widget panel is mounted into: the panel is described in the
+	* tree and its widgets — or, for a `page` panel, its one viewport —
+	* own the scrolling, and the buffer under them never moves.
+	*/
+	scrollable?: boolean;
+	/**
+	* Initial content as **spans, concatenated verbatim** — a span is a run
+	* of text with optional styling, not a line. Nothing inserts newlines
+	* for you, so `[{text:"a"},{text:"b"}]` is the single line `ab`. Include
+	* `\n` yourself — `[{text:"a\n"},{text:"b\n"}]` is two lines.
+	*
+	* If you are an agent putting text in front of a human, prefer writing a
+	* file and opening it (`splitWindow({ file })` /
+	* `openFileInSplit(splitId, path)`): you get syntax highlighting, search,
+	* save, and ANSI escape codes rendered as colour, none of which a virtual
+	* buffer gives you. Virtual buffers are for plugin-owned panels —
+	* ephemeral, styled per span, driven by a mode's keybindings.
 	*/
 	entries?: Array<TextPropertyEntry>;
+	/**
+	* Show the new buffer in this existing pane instead of taking over the
+	* focused one.
+	*
+	* Without it the buffer becomes active in whichever pane has focus —
+	* which is what you want for a panel the user just asked for, and
+	* emphatically not what you want when arranging a layout, where it
+	* silently replaces whatever the user was looking at.
+	*/
+	splitId?: number;
+	/**
+	* Initial cursor line (0-indexed). Applied to the new buffer *before*
+	* it becomes the active buffer, so plugins that want to land the
+	* cursor on a specific line don't have to chase a race against user
+	* input between "buffer becomes active" and a follow-up
+	* `setBufferCursor`. Using a line index (rather than a byte offset)
+	* keeps the byte-math on the host side where the buffer content is
+	* already in UTF-8 bytes, avoiding the UTF-16-vs-UTF-8 mismatch a
+	* plugin would otherwise have to navigate.
+	*/
+	initialCursorLine?: number;
+	/**
+	* Override indentation-guide visibility for this buffer (default: follows
+	* the global setting, but virtual buffers show none). Set `true` when the
+	* buffer displays real source — e.g. a file opened at a past commit.
+	*/
+	indentationGuide?: boolean;
+};
+type DiffBaselineResult = {
+	/**
+	* The buffer content version the hunks were computed against (0 for
+	* baseline-pair diffs, which involve no live buffer). A plugin that
+	* renders decorations re-checks this against the buffer's current
+	* version instead of copying buffer text around for coherence.
+	*/
+	revision: bigint;
+	/**
+	* "exact": content-accurate line hunks. "byteCoarse": the buffer's
+	* line index isn't available yet (large file before its line-feed
+	* scan), so no line hunks could be produced; callers fall back to
+	* their own coarse rendering.
+	*/
+	fidelity: "exact" | "byteCoarse";
+	/**
+	* Line hunks, same contract as `computeLineDiff`. Empty means the
+	* sides are equal (when `fidelity` is "exact").
+	*/
+	hunks: Array<LineDiffHunk>;
 };
 type GrepMatch = {
 	/**
@@ -928,6 +2888,28 @@ type LanguagePackConfig = {
 	*/
 	formatter: FormatterPackConfig | null;
 };
+type LineDiffHunk = {
+	/**
+	* First affected line in the old text (0-based).
+	*/
+	oldStart: number;
+	/**
+	* Number of old-side lines in the hunk (0 for pure insertion).
+	*/
+	oldCount: number;
+	/**
+	* First affected line in the new text (0-based).
+	*/
+	newStart: number;
+	/**
+	* Number of new-side lines in the hunk (0 for pure deletion).
+	*/
+	newCount: number;
+};
+type LocalPath = {
+	kind: "local";
+	value: string;
+};
 type LspServerPackConfig = {
 	/**
 	* Command to start the LSP server
@@ -950,6 +2932,59 @@ type LspServerPackConfig = {
 	*/
 	processLimits: ProcessLimitsPackConfig | null;
 };
+type RemoteAgentTransport = {
+	kind: "kubectl-exec";
+	/** kubeconfig context to select (`--context`); omit for the current one. */
+	context?: string | null;
+	namespace: string;
+	pod: string;
+	/** Target container in a multi-container pod (`-c`). */
+	container?: string | null;
+	/** Pod-side workspace root the terminal opens in. */
+	workspace?: string | null;
+} | {
+	kind: "ssh";
+	/** Login user. Optional — omit for `host` / `ssh://host`, letting ssh pick
+	* the user from its own config or the current local user. */
+	user?: string | null;
+	host: string;
+	port?: number | null;
+	identity_file?: string | null;
+	/** Remote directory to root the session at. */
+	remote_path?: string | null;
+	/** Extra `ssh` arguments (e.g. `-J jump`, `-o ProxyCommand=…`) applied to
+	* every ssh invocation for this session. */
+	extra_args?: string[];
+};
+type RemoteAgentSpec = {
+	transport: RemoteAgentTransport;
+	/**
+	* Captured in-pod env (PATH/HOME/LANG/…) applied to LSP spawns and
+	* binary-presence probes. Omit when no probe was run.
+	*/
+	base_env?: [string, string][];
+	/**
+	* When true, attach as a NEW window (born-attached, coexisting with the
+	* existing windows) rather than re-pointing the window showing the current
+	* project. The Orchestrator sets this so a cloud session is a real session
+	* row beside local ones.
+	*/
+	window?: boolean;
+	/** Window label (window mode only). Omit to use the transport's display. */
+	label?: string;
+	/** Optional agent argv for the new window's seed terminal (window mode). */
+	command?: string[];
+	/**
+	* Grow this *preparing* window (from `createPreparingWindow`) into the
+	* session instead of minting a new one — window mode only. The
+	* Orchestrator opens a placeholder the user lands in while the connect
+	* runs, so a remote workspace is somewhere to be from the moment it is
+	* asked for, and a connect that fails reports on that page rather than
+	* only in the dock. Ignored if the window is gone by the time the connect
+	* lands.
+	*/
+	adopt_window?: number;
+};
 type RemoteIndicatorStatePayload = {
 	kind: "local";
 } | {
@@ -965,15 +3000,41 @@ type RemoteIndicatorStatePayload = {
 	kind: "disconnected";
 	label?: string | null;
 };
-type ReplaceResult = {
+type ScrollbarMarker = {
 	/**
-	* Number of replacements made
+	* Byte offset of the marked location. Preferred over `line`.
 	*/
-	replacements: number;
+	position?: number;
 	/**
-	* Buffer ID of the edited buffer
+	* 0-based logical line number, converted to a byte anchor at set time.
+	* Ignored when `position` is present.
 	*/
-	bufferId: number;
+	line?: number;
+	/**
+	* Optional exclusive end byte offset, making this a range marker.
+	*/
+	end?: number;
+	/**
+	* Optional 0-based end line, **inclusive**, making this a range marker.
+	* Ignored when `end` is present.
+	*
+	* The line counterpart to `end`, for producers that work in line
+	* coordinates — a `git diff` parser knows a hunk's first and last line
+	* but not their byte offsets. Without it such a plugin has to emit one
+	* marker per line to paint a hunk's streak, which costs a byte lookup
+	* and two anchors per line for a resolution the track cannot show.
+	*/
+	endLine?: number;
+	/**
+	* Marker color — RGB array or theme key. Theme keys resolve at render
+	* time, so markers follow theme changes.
+	*/
+	color: OverlayColorSpec;
+	/**
+	* Priority when several markers land on the same track cell (higher
+	* wins). Defaults to 0.
+	*/
+	priority?: number;
 };
 type SpawnResult = {
 	/**
@@ -1010,6 +3071,11 @@ type VirtualBufferResult = {
 	* The split ID (if created in a new split)
 	*/
 	splitId: number | null;
+};
+type WindowPath = {
+	kind: "authority";
+	window: number;
+	value: string;
 };
 /**
 * Main editor API interface
@@ -1053,6 +3119,11 @@ interface EditorAPI {
 	*/
 	getActiveSplitId(): number;
 	/**
+	* Returns true when search highlights are currently active in the buffer.
+	* Becomes true after a search is confirmed; false once cleared.
+	*/
+	hasActiveSearch(): boolean;
+	/**
 	* List all open buffers - returns array of BufferInfo objects
 	*/
 	listBuffers(): BufferInfo[];
@@ -1060,6 +3131,30 @@ interface EditorAPI {
 	* List all available grammars with source info - returns array of GrammarInfo objects
 	*/
 	listGrammars(): GrammarInfoSnapshot[];
+	/**
+	* Register keys of all recorded macros in the active session, sorted.
+	* Reads the per-tick snapshot, so it never crosses the IPC boundary.
+	*/
+	listMacros(): string[];
+	/**
+	* The recorded steps of the macro under `register` as `ActionSpec[]`, or
+	* `null` if no macro is stored there. The returned array is the exact
+	* shape `editor.executeActions` accepts, so a macro round-trips into a
+	* replay script with no translation — this equivalence is the core of the
+	* macro<->code bridge.
+	*/
+	getMacro(register: string): ActionSpec[] | null;
+	/**
+	* Define (or replace) the macro under `register` from a step list. Lets
+	* `init.ts` seed registers at startup so a saved macro plays back exactly
+	* like a hand-recorded one. Returns true if the command was queued.
+	*/
+	defineMacro(register: string, steps: ActionSpec[]): boolean;
+	/**
+	* Play the macro stored under `register` (same effect as the built-in
+	* "play macro" action). Returns true if the command was queued.
+	*/
+	playMacro(register: string): boolean;
 	debug(msg: string): void;
 	info(msg: string): void;
 	warn(msg: string): void;
@@ -1082,7 +3177,9 @@ interface EditorAPI {
 	* contexts only (e.g. `"tour-active"`, `"review-mode"`), not built-in
 	* editor modes.
 	*/
-	registerCommand(name: string, description: string, handlerName: string, context?: string | null): boolean;
+	registerCommand(name: string, description: string, handlerName: string, context?: string | null, options?: {
+		terminalBypass?: boolean;
+	} | null): boolean;
 	/**
 	* Unregister a command by name
 	*/
@@ -1095,6 +3192,36 @@ interface EditorAPI {
 	* Execute a built-in action
 	*/
 	executeAction(actionName: string): boolean;
+	/**
+	* Answer a command that was dispatched with a request id (a `RunCommand`
+	* from the agent command channel).
+	* 
+	* Plugins do not normally call this: the host wraps every such dispatch so
+	* that whatever the handler *returns* — or the promise it returns, once it
+	* resolves — becomes the answer, and a throw becomes the failure. Call it
+	* directly only to answer early, or to answer from somewhere other than
+	* the handler's own return path. `output` is the JSON-encoded result the
+	* caller prints; answering an unknown or already-answered id is a no-op.
+	*/
+	completeCommand(requestId: number, ok: boolean, output: string | null, error: string | null): boolean;
+	/**
+	* Cancel the active prompt / overlay — the same teardown the
+	* Escape key triggers. Lets a plugin dismiss a prompt it opened
+	* (e.g. exporting Live Grep results to a dock panel) without
+	* routing a synthetic keypress.
+	*/
+	cancelPrompt(): boolean;
+	/**
+	* Register a custom statusbar token.
+	* Token will be named "plugin_name:token_name" where plugin_name is the current plugin.
+	* Returns true if registration succeeded, false if invalid or already registered.
+	*/
+	registerStatusBarElement(tokenName: string, title: string): boolean;
+	/**
+	* Set the value of a status-bar token for a specific buffer.
+	* The full token key sent to the editor is "plugin_name:token_name".
+	*/
+	setStatusBarValue(bufferId: number, tokenName: string, value: string): boolean;
 	/**
 	* Translate a string - reads plugin name from __pluginName__ global
 	* Args is optional - can be omitted, undefined, null, or an object
@@ -1142,6 +3269,13 @@ interface EditorAPI {
 	*/
 	getViewport(): ViewportInfo | null;
 	/**
+	* Total terminal dimensions in cells. Unlike `getViewport()`
+	* (which reports the active split, shrunk by any vertical
+	* split layout), this reflects the full terminal — what a
+	* floating overlay sized by `heightPct` actually gets.
+	*/
+	getScreenSize(): ScreenSize;
+	/**
 	* List every split with its active buffer and viewport.
 	* 
 	* Plugins that need to operate on every visible buffer
@@ -1151,7 +3285,13 @@ interface EditorAPI {
 	*/
 	listSplits(): SplitSnapshot[];
 	/**
-	* Get the line number (0-indexed) of the primary cursor
+	* Get the line number (0-indexed) of the primary cursor.
+	* 
+	* @deprecated Use `getPrimaryCursor()?.line` instead. This accessor cannot
+	* represent "line index unavailable" (huge files before their line scan) —
+	* it returns `0` in that case, indistinguishable from a real first line.
+	* `getPrimaryCursor().line` is `number | null` and also covers every cursor
+	* via `getAllCursors()`.
 	*/
 	getCursorLine(): number;
 	/**
@@ -1170,6 +3310,20 @@ interface EditorAPI {
 	* Returns null if buffer not found
 	*/
 	getBufferLineCount(): Promise<number | null>;
+	/**
+	* Cursor info for the active composite (side-by-side diff) buffer.
+	* 
+	* Resolves with `null` when the active buffer is not a composite
+	* buffer, otherwise an object describing the focused pane and the
+	* 0-indexed source line shown in each pane on the cursor's aligned
+	* row (`null` where a pane has no content on that row). Lets a plugin
+	* map a side-by-side cursor back to a concrete file version + line.
+	*/
+	getCompositeCursorInfo(): Promise<{
+		focusedPane: number;
+		paneCount: number;
+		lines: Array<number | null>;
+	} | null>;
 	/**
 	* Scroll a split to center a specific line in the viewport
 	* Line is 0-indexed (0 = first line)
@@ -1207,21 +3361,124 @@ interface EditorAPI {
 	*/
 	insertAtCursor(text: string): boolean;
 	/**
-	* Open a file, optionally at a specific line/column
+	* Open a file, optionally at a specific line/column.
+	* 
+	* `editor.openFile(path)` is the whole request most of the time.
 	*/
-	openFile(path: string, line: number | null, column: number | null): boolean;
+	openFile(path: string, line?: number | null, column?: number | null): boolean;
+	/**
+	* Open a file in the background — no focus change, no
+	* active-split mutation. `windowId` defaults to the active
+	* session. Setting it to an inactive session id loads the
+	* file's buffer and adds it as a tab in that session's
+	* stashed split tree, ready to be revealed on next dive.
+	* Orchestrator uses this to populate worktree sessions with
+	* preselected files.
+	*/
+	openFileInBackground(path: string, windowId?: number): boolean;
 	/**
 	* Open a file in a specific split
 	*/
-	openFileInSplit(splitId: number, path: string, line: number, column: number): boolean;
+	openFileInSplit(splitId: number, path: string, line?: number, column?: number): boolean;
+	/**
+	* Preview a file in a specific split, as the editor's single
+	* *preview* (ephemeral) tab — what the File Explorer does on a
+	* single click, pointed at a split you name.
+	* 
+	* Use this instead of `openFileInSplit` while the user is *browsing*
+	* a list of locations — search results, references, diagnostics — and
+	* call it again as the selection moves. The previous preview is
+	* replaced rather than piling up as tabs, a file the user already had
+	* open is switched to and never demoted to a preview, and the buffer
+	* becomes a permanent tab as soon as they commit to it (open it,
+	* edit it, or move focus to another split). Focus does not move, so
+	* the panel or prompt driving the browse keeps the keys.
+	* 
+	* `line` / `column` are 1-indexed and optional. Returns false only
+	* when the command channel is dead; a file that cannot be previewed
+	* (unreadable, or large enough that loading it would have to ask the
+	* user about its encoding) is skipped quietly on the editor side —
+	* a browse never raises a dialog. Pair with `dismissPreview` when the
+	* browse ends without a choice.
+	*/
+	previewFileInSplit(splitId: number, path: string, line?: number, column?: number): boolean;
+	/**
+	* Drop the preview tab opened by `previewFileInSplit`, if it is still
+	* the preview — the browse ended without a choice (the user cancelled
+	* the prompt), so the split goes back to what it was showing.
+	* 
+	* A preview the user edited is kept and promoted to a permanent tab:
+	* their typing was the commitment. Safe to call when there is no
+	* preview.
+	*/
+	dismissPreview(): boolean;
+	/**
+	* Open `path` as a regular buffer in forced large-file (file-backed)
+	* mode. The file is created (empty) if missing — designed for
+	* buffers that will be filled by a concurrent `spawnProcess` with
+	* `stdoutTo`. Resolves with the new buffer's id, or `null` on
+	* failure.
+	* 
+	* Pair with `refreshBufferFromDisk` to grow the buffer as the
+	* streaming write advances.
+	*/
+	openFileStreaming(path: string): Promise<number | null>;
+	/**
+	* Re-stat the file backing `bufferId` and extend the buffer if the
+	* file has grown. Resolves with the new total byte length, or
+	* `null` if the buffer has no file path or doesn't exist.
+	* 
+	* Used to drive a streaming display: while a `spawnProcess` writes
+	* to a temp file, the plugin polls this on a timer so the buffer
+	* length tracks the file length.
+	*/
+	refreshBufferFromDisk(bufferId: number): Promise<number | null>;
 	/**
 	* Show a buffer in the current split
 	*/
 	showBuffer(bufferId: number): boolean;
 	/**
-	* Close a buffer
+	* Close a buffer. Pass `force: true` to discard unsaved changes.
+	* 
+	* **A modified buffer is not closed** unless `force` is set — the user's
+	* unsaved edits are not a plugin's to throw away. A scratch buffer the
+	* plugin created and filled itself counts as modified, so disposing of
+	* one needs `closeBuffer(id, true)`.
+	* 
+	* The returned boolean is **"the request was delivered"**, not "the
+	* buffer closed": this call is fire-and-forget, and the editor decides
+	* afterwards. A refusal is logged editor-side but is invisible here, so
+	* confirm with `listBuffers()` (after `await editor.flush()`) when it
+	* matters. Without `force` the sequence that used to be required was
+	* delete-the-contents, `saveBufferToPath`, then close — three
+	* round-trips, the first two of which returned `true` while achieving
+	* nothing.
 	*/
-	closeBuffer(bufferId: number): boolean;
+	closeBuffer(bufferId: number, force?: boolean | null): boolean;
+	/**
+	* Close other buffers in split
+	*/
+	closeOtherBuffersInSplit(bufferId: number, splitId: number): boolean;
+	/**
+	* Close all buffers in split
+	*/
+	closeAllBuffersInSplit(splitId: number): boolean;
+	/**
+	* Close buffers to right in split
+	*/
+	closeBuffersToRightInSplit(bufferId: number, splitId: number): boolean;
+	/**
+	* Close buffers to left in split
+	*/
+	closeBuffersToLeftInSplit(bufferId: number, splitId: number): boolean;
+	/**
+	* Move the active tab to the left in the active split
+	*/
+	moveTabToLeft(): boolean;
+	/**
+	* Move the active tab to the right in the active split
+	*/
+	moveTabToRight(): boolean;
 	/**
 	* Start a frame-buffer animation over an arbitrary screen region.
 	* Returns an animation id usable with `cancelAnimation`.
@@ -1264,6 +3521,48 @@ interface EditorAPI {
 	* is fresh after the authority-transition restart flow.
 	*/
 	getAuthorityLabel(): string;
+	/**
+	* Current Workspace Trust level for the active project: `"restricted"`,
+	* `"trusted"`, or `"blocked"` (empty when unavailable). Exposed to JS as
+	* `editor.workspaceTrustLevel()`. Plugins that run repo-controlled work
+	* should treat anything other than `"trusted"` as "do not execute".
+	*/
+	workspaceTrustLevel(): string;
+	/**
+	* Whether an environment is currently active (set via `editor.setEnv`).
+	* Exposed to JS as `editor.envActive()`. Lets the env-manager plugin
+	* reflect activation and re-establish its file watch after the restart
+	* that `setEnv` triggers.
+	*/
+	envActive(): boolean;
+	/**
+	* Launched by a bare `fresh` in Orchestrator mode. Exposed to JS as
+	* `editor.orchestratorMode()`. The launch, not the `orchestrator_mode`
+	* preference, which stays on for `fresh FILE`. Plugins in the mode use
+	* it to override their own settings.
+	*/
+	orchestratorMode(): boolean;
+	/**
+	* Whether the left dock slot is open: a panel is in it, or the host is
+	* holding the column for one its manifest declared. Exposed to JS as
+	* `editor.dockOpen()`. The plugin that fills the dock mounts it at
+	* `ready` iff this is true.
+	*/
+	dockOpen(): boolean;
+	/**
+	* The dock column's width in cells, open or not; `0` when the terminal
+	* is too narrow for a dock. Exposed to JS as `editor.dockCols()`. Lay
+	* dock content out to this: the host owns the width and re-fits it on
+	* resize.
+	*/
+	dockCols(): number;
+	/**
+	* The environment core detected in the workspace, as a JSON string
+	* (`{name, kind, snippet}`) or empty when none. Exposed to JS as
+	* `editor.detectedEnv()`. Detection lives only in core; the env-manager
+	* plugin consumes this result instead of probing the filesystem itself.
+	*/
+	detectedEnv(): string;
 	/**
 	* Join path components (variadic - accepts multiple string arguments)
 	* Always uses forward slashes for cross-platform consistency (like Node.js path.posix.join)
@@ -1315,42 +3614,143 @@ interface EditorAPI {
 	*/
 	utf8ByteLength(text: string): number;
 	/**
-	* Check if file exists
+	* Line-level diff of two texts (native patience diff; see
+	* `fresh_core::diff`). Returns hunks of differing line ranges in
+	* increasing order; equal regions are not reported. Lines are
+	* 0-indexed `\n`-terminated segments (a final unterminated segment
+	* counts as a line), matching the `text.split("\n")`-and-drop-
+	* trailing-empty convention plugins already use for line arrays.
+	* 
+	* Never refuses an input: pathological chunks degrade to coarser
+	* hunks instead of failing, so callers don't need a "diff too
+	* large" path. Runs synchronously on the plugin thread — cost is
+	* near-linear in input size, far below the JS it replaces.
 	*/
-	fileExists(path: string): boolean;
+	computeLineDiff(oldText: string, newText: string): LineDiffHunk[];
 	/**
-	* Read file contents
+	* Check if a file exists on the path's filesystem (a window's authority,
+	* or the local host for a `LocalPath`).
 	*/
-	readFile(path: string): string | null;
+	fileExists(path: string | LocalPath | WindowPath | AuthorityPath): boolean;
 	/**
-	* Write file contents
+	* Read file contents from the path's filesystem.
 	*/
-	writeFile(path: string, content: string): boolean;
+	readFile(path: string | LocalPath | WindowPath | AuthorityPath): string | null;
+	/**
+	* Write file contents to a NEW file on the path's filesystem. Parent
+	* directories are created as needed. Returns false if the path already
+	* exists — use `replaceFile` to replace a file deliberately.
+	*/
+	writeFile(path: string | LocalPath | WindowPath | AuthorityPath, content: string): boolean;
+	/**
+	* Write to a file, replacing it if it already exists.
+	* 
+	* `writeFile` refuses an existing path, which is what its documentation
+	* always promised and what stops a plugin destroying a user's file by
+	* accident. Use this when replacing the file is the actual intent — a
+	* plugin rewriting its own cache or state, or re-exporting a report the
+	* user asked for again. The write is atomic.
+	*/
+	replaceFile(path: string | LocalPath | WindowPath | AuthorityPath, content: string): boolean;
 	/**
 	* Read directory contents (returns array of {name, is_file, is_dir})
 	*/
-	readDir(path: string): DirEntry[];
+	readDir(path: string | LocalPath | WindowPath | AuthorityPath): DirEntry[];
 	/**
-	* Create a directory (and all parent directories) recursively.
-	* Returns true if the directory was created or already exists.
+	* Create a directory (and all parent directories) recursively on the
+	* path's filesystem. Returns true if the directory was created or already
+	* exists.
 	*/
-	createDir(path: string): boolean;
+	createDir(path: string | LocalPath | WindowPath | AuthorityPath): boolean;
 	/**
-	* Remove a file or directory by moving it to the OS trash/recycle bin.
-	* For safety, the path must be under the OS temp directory or the Fresh
-	* config directory. Returns true on success.
+	* Create an editor-owned staging directory and return the opaque token
+	* that names it. Write into it with the path `scratchPath` returns, then
+	* either publish it with `installScratch` or drop it with
+	* `scratchDiscard`. `label` only makes the directory recognisable to a
+	* human; it does not decide where the directory goes.
 	*/
-	removePath(path: string): boolean;
+	scratchCreate(label: string): string | null;
 	/**
-	* Rename/move a file or directory. Returns true on success.
-	* Falls back to copy then trash for cross-filesystem moves.
+	* The directory a staging token names, or `null` if the token is unknown
+	* or already spent.
 	*/
-	renamePath(from: string, to: string): boolean;
+	scratchPath(token: string): string | null;
 	/**
-	* Copy a file or directory recursively to a new location.
-	* Returns true on success.
+	* Discard a staging directory. The path is looked up from the token, so
+	* an unknown or spent token removes nothing.
 	*/
-	copyPath(from: string, to: string): boolean;
+	scratchDiscard(token: string): boolean;
+	/**
+	* Publish a staging directory as the installed package `<kind>/<name>`,
+	* where `kind` is one of `plugin`, `theme`, `language` or `bundle`. Any
+	* existing install under that name goes to the system trash first, so an
+	* upgrade is recoverable.
+	* 
+	* `subpath` installs one directory out of the staging tree (a package in
+	* a subdirectory of a cloned monorepo); pass `""` for the whole thing. It
+	* chooses the source only — `kind` and `name` decide where the package
+	* lands. Installing the whole tree spends the token; installing a subpath
+	* leaves it live so the rest can be discarded.
+	*/
+	installScratch(token: string, kind: string, name: string, subpath: string): boolean;
+	/**
+	* Create a staging directory holding a copy of `from`, and return the
+	* token that names it — how a package installed from a local directory
+	* reaches staging.
+	* 
+	* `from` is a path on the editor host. Staging directories, installed
+	* packages and plugin state all live there by design, so an install
+	* survives the SSH session that started it going away; there is no
+	* authority-path form of this call, so the argument is a plain path
+	* rather than a `LocalPath | WindowPath | AuthorityPath` union with two
+	* thirds of it rejected at runtime.
+	* 
+	* Answers `null` if `from` is not a directory or could not be copied,
+	* having discarded anything it had already staged — so there is never a
+	* half-filled staging directory to clean up.
+	*/
+	scratchFromDirectory(from: string): string | null;
+	/**
+	* Move an installed package to the system trash. Returns false if nothing
+	* is installed under that kind and name.
+	*/
+	uninstallPackage(kind: string, name: string): boolean;
+	/**
+	* Write a namespaced state entry, replacing any previous value. The
+	* editor owns the on-disk layout; a plugin names the entry, not the file.
+	*/
+	stateSet(namespace: string, key: string, value: string): boolean;
+	/**
+	* Read a namespaced state entry, or `null` if it is unset.
+	*/
+	stateGet(namespace: string, key: string): string | null;
+	/**
+	* The keys set in a namespace, in no particular order.
+	*/
+	stateKeys(namespace: string): string[];
+	/**
+	* Clear a namespaced state entry. Returns true if it is gone afterwards,
+	* including when it was already unset.
+	*/
+	stateDelete(namespace: string, key: string): boolean;
+	/**
+	* Construct a `LocalPath` — a path that always resolves on the local
+	* editor host, regardless of the active window's authority. Use for
+	* editor-owned state under the config/data dirs.
+	*/
+	localPath(path: string): LocalPath;
+	/**
+	* Construct a `WindowPath` — a path that resolves on a specific window's
+	* authority filesystem, regardless of which window is focused.
+	*/
+	windowPath(windowId: number, path: string): WindowPath;
+	/**
+	* Construct an `AuthorityPath` — the active window's authority filesystem,
+	* stated explicitly. Routes identically to passing a bare string, but is
+	* self-documenting: bundled plugins use it so bare strings are reserved as
+	* the backward-compatible default for external plugins.
+	*/
+	authorityPath(path: string): AuthorityPath;
 	/**
 	* Get the OS temporary directory path.
 	*/
@@ -1380,6 +3780,64 @@ interface EditorAPI {
 	*/
 	getUserConfig(): unknown;
 	/**
+	* Declare a boolean config field for the calling plugin.
+	* 
+	* Validates `options` synchronously: the JS call throws if any
+	* unknown key is present or if `default` isn't a boolean. The
+	* Settings UI grows a "Plugin Settings → <plugin>" sub-category
+	* containing a toggle for this field. Returns the current value
+	* (user-set if present, otherwise the declared `default`).
+	*/
+	defineConfigBoolean(name: string, options: {
+		default: boolean;
+		description?: string;
+	}): boolean;
+	/**
+	* Declare an integer config field for the calling plugin. Throws on
+	* invalid options or if the default falls outside `minimum/maximum`.
+	*/
+	defineConfigInteger(name: string, options: {
+		default: number;
+		description?: string;
+		minimum?: number;
+		maximum?: number;
+	}): number;
+	/**
+	* Declare a floating-point number config field. Throws on bad
+	* options or default outside `minimum/maximum`.
+	*/
+	defineConfigNumber(name: string, options: {
+		default: number;
+		description?: string;
+		minimum?: number;
+		maximum?: number;
+	}): number;
+	/**
+	* Declare a free-form string config field.
+	*/
+	defineConfigString(name: string, options: {
+		default: string;
+		description?: string;
+	}): string;
+	/**
+	* Declare an array-of-strings config field (e.g. a list of
+	* patterns). The Settings UI renders this as a list editor.
+	*/
+	defineConfigStringArray(name: string, options: {
+		default: string[];
+		description?: string;
+	}): string[];
+	/**
+	* Get the calling plugin's settings as a JS object.
+	* 
+	* Returns the merged value at `config.plugins.<plugin_name>.settings`.
+	* The shape comes from whatever the plugin declared via
+	* `editor.definePluginConfig(...)` (defaults pre-populated by the
+	* host, user overrides on top from the Settings UI). Returns `null`
+	* if the plugin hasn't declared a schema and has no user-set value.
+	*/
+	getPluginConfig(): unknown;
+	/**
 	* Reload configuration from file
 	*/
 	reloadConfig(): void;
@@ -1398,6 +3856,25 @@ interface EditorAPI {
 	* editor processes the command.
 	*/
 	setSetting(path: string, value: unknown): boolean;
+	/**
+	* Persist a single core config setting to the user's config file.
+	* 
+	* The durable counterpart to `setSetting`: `setSetting` patches the
+	* running editor and is gone at exit, this writes `config.json` the way
+	* the Settings UI does (same layer resolution, same comment-preserving
+	* rewrite) *and* applies the value immediately, so a checkbox a plugin
+	* draws can own a real setting.
+	* 
+	* `path` is dot-separated (e.g. `"orchestrator_mode"`,
+	* `"editor.tab_size"`). The host refuses a path that is not a real
+	* config setting rather than writing a key that would be silently
+	* dropped on the next load, and says so in the status bar.
+	* 
+	* Returns `true` if the write was queued; it is applied asynchronously,
+	* so a following `getConfig()` reflects it only after the editor
+	* processes the command.
+	*/
+	saveSetting(path: string, value: unknown): boolean;
 	/**
 	* Reload theme registry from disk
 	* Call this after installing theme packages or saving new themes
@@ -1441,6 +3918,27 @@ interface EditorAPI {
 	* review-diff comments keyed off git state.
 	*/
 	getDataDir(): string;
+	/**
+	* The user's home directory as the editor resolved it, or `""` when it
+	* has none. A plugin reading a dotfile asks here rather than reading
+	* `$HOME`, which no test can redirect per-editor.
+	*/
+	getHomeDir(): string;
+	/**
+	* Directory holding terminal scrollback backing files for the current
+	* working directory. Each project root / worktree has its own subdir, so
+	* Universal Search's terminal scope can stay scoped to the active
+	* project rather than spanning every project's terminals.
+	*/
+	getTerminalDir(): string;
+	/**
+	* Per-working-directory data root for plugin state scoped to the current
+	* project root / worktree (`<data_dir>/workdirs/<encoded-cwd>/`). Use
+	* instead of `getDataDir()` for state that should not be shared across
+	* worktrees. The directory is not created here — callers create what
+	* they need under it.
+	*/
+	getWorkingDataDir(): string;
 	/**
 	* Get themes directory path
 	*/
@@ -1492,9 +3990,11 @@ interface EditorAPI {
 	/**
 	* Get file stat information
 	*/
-	fileStat(path: string): unknown;
+	fileStat(path: string | LocalPath | WindowPath | AuthorityPath): unknown;
 	/**
-	* Check if a background process is still running
+	* Check if a background process is still running: true from
+	* `spawnBackgroundProcess` until its result promise settles or it is
+	* killed.
 	*/
 	isProcessRunning(processId: number): boolean;
 	/**
@@ -1505,6 +4005,106 @@ interface EditorAPI {
 	* Translate a key for a specific plugin
 	*/
 	pluginTranslate(pluginName: string, key: string, args?: Record<string, unknown>): string;
+	/**
+	* Move a buffer into `splitId`: show it there, and remove its tab from
+	* the pane that held it before.
+	* 
+	* Use this to *rearrange* what is where. `setSplitBuffer` only changes
+	* which of a pane's existing tabs is visible, so building a move out of
+	* it leaves the original tab stranded in its old pane.
+	* 
+	* Queued, like every layout mutation: the returned bool only reports that
+	* the command was sent, not that it took effect, and a read issued right
+	* after it still sees the old state. `await editor.flush()` before
+	* reading back.
+	*/
+	moveBufferToSplit(bufferId: number, splitId: number): boolean;
+	/**
+	* Make lines of a buffer clickable: a click or Enter on a listed line
+	* opens what it points at.
+	* 
+	* ```js
+	* editor.setLineTargets(bufferId, [
+	* { line: 0, path: "src/main.rs", target: 41, into: "code" },
+	* { line: 1, path: "src/lib.rs",  target: 12, into: "code" },
+	* ]);
+	* ```
+	* 
+	* `line` is the row *in this buffer*; `target` is the line to land on in
+	* the file, both 0-indexed. `into` names a pane by its `setSplitLabel`
+	* label; when it names no live pane the target opens beside this one, so
+	* an index never replaces itself with what you clicked.
+	* 
+	* The editor owns the behaviour, which is the point: a script that builds
+	* an index — a search result list, an error list, a review map — exits
+	* immediately, and a `mouse_click` handler would die with it. These
+	* targets keep working.
+	* 
+	* Replaces any previous targets for the buffer; pass `[]` to clear.
+	*/
+	setLineTargets(bufferId: number, targets: LineTarget[]): boolean;
+	/**
+	* Describe the editor as it is right now: the panes of the active
+	* window in visual order with their geometry and contents, which one
+	* has focus, the working directory, and every open workspace.
+	* 
+	* This is the call to start from. It answers "which pane is on the
+	* left", "is that a terminal or a file", and "what am I pointed at"
+	* in one read, instead of stitching `listSplits` + `getBufferInfo` +
+	* `getActiveSplitId` together and still not knowing pane order.
+	* 
+	* Reads the snapshot, so it is cheap and synchronous — but it
+	* observes the state as of the last applied batch. After a mutation,
+	* `await editor.flush()` first (or await the mutation itself, if it
+	* returns a promise) or this reports what was true before it.
+	* 
+	* ```js
+	* const ws = editor.describeWorkspace();
+	* const left = ws.panes[0];               // leftmost pane
+	* const term = ws.panes.find(p => p.kind === "terminal");
+	* ```
+	*/
+	describeWorkspace(): WorkspaceDescription;
+	/**
+	* Split the active pane and resolve with the new pane.
+	* 
+	* This is the primitive for arranging panes. `direction` names the
+	* *divider*: `"vertical"` puts panes side by side (left | right),
+	* `"horizontal"` stacks them (top / bottom). `place` says which side
+	* the new pane lands on — `"before"` is left/top, `"after"` (the
+	* default, and what the keyboard split does) is right/bottom.
+	* 
+	* Resolves *after* the layout has been applied and the readable
+	* snapshot refreshed, with the new pane's id and geometry — so
+	* `listSplits()` / `describeWorkspace()` called next observe the split
+	* that was just made, and "did it land on the left" is answered by the
+	* `x` that comes back rather than by guessing.
+	* 
+	* ```js
+	* // Terminal on the left, README on the right:
+	* const left = await editor.splitWindow({ direction: "vertical", place: "before" });
+	* await editor.createTerminal({ splitId: left.splitId });
+	* ```
+	* 
+	* Rejects when the pane could not be created.
+	*/
+	splitWindow(opts: SplitWindowOptions): Promise<SplitCreated>;
+	/**
+	* Wait for every mutation queued so far to be applied, then resolve.
+	* 
+	* Commands are queued and drained on the editor thread, so a read
+	* issued right after a mutation reports the state from *before* it:
+	* `setSplitRatio(...)` followed by `listSplits()` returns the old
+	* widths. Awaiting this closes that window, which is what lets a
+	* single script change the layout and then verify what it changed.
+	* 
+	* ```js
+	* editor.setSplitRatio(splitId, 0.3);
+	* await editor.flush();
+	* return editor.describeWorkspace();   // reflects the new ratio
+	* ```
+	*/
+	flush(): Promise<void>;
 	/**
 	* Create a composite buffer (async)
 	* 
@@ -1519,6 +4119,14 @@ interface EditorAPI {
 	*/
 	updateCompositeAlignment(bufferId: number, hunks: TsCompositeHunk[]): boolean;
 	/**
+	* Say where a buffer this plugin composed carries code, and in what
+	* language, so the host highlights it. Replaces the buffer's
+	* previous regions; setting the buffer's content clears them.
+	* 
+	* Uses typed Vec<SyntaxRegion> - serde validates field names at runtime
+	*/
+	setSyntaxRegions(bufferId: number, regions: TsSyntaxRegion[]): boolean;
+	/**
 	* Close a composite buffer
 	*/
 	closeCompositeBuffer(bufferId: number): boolean;
@@ -1528,6 +4136,22 @@ interface EditorAPI {
 	* rendering (e.g., `compositeNextHunk`) will work correctly.
 	*/
 	flushLayout(): boolean;
+	/**
+	* Put a composite buffer's cursor on the row showing `line`
+	* (0-indexed) of pane `pane` — 0 is the left/OLD pane — and scroll
+	* it into view.
+	* 
+	* `initialFocusHunk` on `createCompositeBuffer` lands the view on a
+	* hunk; this lands it on a *line*, which is what a plugin holding a
+	* concrete file position wants (following a review comment, or
+	* keeping the reader's place when a diff view flips between its
+	* unified and side-by-side layouts). No-op if that pane has no such
+	* line.
+	* 
+	* Queued, like every layout mutation: the returned bool only reports
+	* that the command was sent.
+	*/
+	setCompositeCursorLine(bufferId: number, pane: number, line: number): boolean;
 	/**
 	* Navigate to the next hunk in a composite buffer
 	*/
@@ -1563,6 +4187,26 @@ interface EditorAPI {
 	*/
 	addOverlay(bufferId: number, namespace: string, start: number, end: number, options: Record<string, unknown>): boolean;
 	/**
+	* Declare a one-line overlay that follows this buffer's cursor.
+	* 
+	* Takes the same options as `addOverlay` and paints the same way — the
+	* difference is who places it. The host re-derives the range from the
+	* cursor while drawing each frame, so the bar marks the row the caret
+	* is on in that very frame. Painting it by hand from `cursor_moved`
+	* cannot: the hook fires after the move that already drew, so the bar
+	* lands a frame late and visibly trails a held arrow key.
+	* 
+	* Pass `null` to withdraw it.
+	* 
+	* ```typescript
+	* editor.setCursorLineOverlay(bufferId, {
+	* bg: "editor.selection_bg",
+	* extendToLineEnd: true,
+	* });
+	* ```
+	*/
+	setCursorLineOverlay(bufferId: number, options: unknown): boolean;
+	/**
 	* Clear all overlays in a namespace
 	*/
 	clearNamespace(bufferId: number, namespace: string): boolean;
@@ -1575,13 +4219,25 @@ interface EditorAPI {
 	*/
 	clearOverlaysInRange(bufferId: number, start: number, end: number): boolean;
 	/**
+	* Clear overlays in a namespace that overlap with a byte range
+	*/
+	clearOverlaysInRangeForNamespace(bufferId: number, namespace: string, start: number, end: number): boolean;
+	/**
 	* Remove an overlay by its handle
 	*/
 	removeOverlay(bufferId: number, handle: string): boolean;
 	/**
-	* Add a conceal range that hides or replaces a byte range during rendering
+	* Add a conceal range that hides or replaces a byte range during rendering.
+	* 
+	* `activation` optionally makes the conceal cursor-dependent:
+	* `"unless-cursor-in"` (active only while no cursor is inside
+	* `[scopeStart, scopeEnd)`) or `"if-cursor-in"` (active only while a
+	* cursor IS inside it). Emitting both renderings of a
+	* cursor-revealable decoration once — instead of rebuilding markers
+	* on every cursor move — is what keeps cursor movement free of
+	* marker churn (and of the cache invalidation it causes).
 	*/
-	addConceal(bufferId: number, namespace: string, start: number, end: number, replacement: string | null): boolean;
+	addConceal(bufferId: number, namespace: string, start: number, end: number, replacement: string | null, activation?: string, scopeStart?: number, scopeEnd?: number): boolean;
 	/**
 	* Clear all conceal ranges in a namespace
 	*/
@@ -1590,6 +4246,26 @@ interface EditorAPI {
 	* Clear all conceal ranges that overlap with a byte range
 	*/
 	clearConcealsInRange(bufferId: number, start: number, end: number): boolean;
+	/**
+	* Display width of a single Unicode code point, in terminal columns
+	* (0 for control/zero-width, 2 for CJK/fullwidth and most emoji, else 1).
+	* 
+	* Backed by the editor's own width logic (`fresh_core::display_width`), so
+	* plugins measure width exactly as the editor lays out cells — no
+	* per-plugin width tables. An invalid code point returns 0.
+	*/
+	charWidth(codePoint: number): number;
+	/**
+	* Display width of a string, in terminal columns (the sum of its
+	* characters' widths). Prefer this over per-character `charWidth` calls
+	* when measuring whole cells — one boundary crossing instead of many.
+	*/
+	stringWidth(text: string): number;
+	/**
+	* Clear conceal ranges overlapping a byte range, restricted to one
+	* namespace — other plugins' conceals in the range are untouched.
+	*/
+	clearConcealsInRangeForNamespace(bufferId: number, namespace: string, start: number, end: number): boolean;
 	/**
 	* Add a collapsed fold range. Hides bytes [start, end) from
 	* rendering — the line containing `start - 1` (the fold "header")
@@ -1602,9 +4278,34 @@ interface EditorAPI {
 	*/
 	clearFolds(bufferId: number): boolean;
 	/**
-	* Add a soft break point for marker-based line wrapping
+	* Publish a set of toggleable fold ranges on the buffer. Same
+	* shape an LSP `foldingRange` response would take. Unlike
+	* `addFold`, this does *not* pre-collapse anything — the
+	* standard fold-toggle keybinding finds the range under the
+	* cursor and collapses or expands it on demand. Replacing call
+	* replaces the prior set.
+	* 
+	* `ranges` is a JS array of objects shaped
+	* `{ startLine, endLine, kind? }` (lines are 0-indexed).
+	* `kind` is one of `"comment"`, `"imports"`, `"region"` per
+	* the LSP spec; omitted/unknown values are accepted as plain
+	* folds.
 	*/
-	addSoftBreak(bufferId: number, namespace: string, position: number, indent: number): boolean;
+	setFoldingRanges(bufferId: number, rangesArr: Record<string, unknown>[]): boolean;
+	/**
+	* Add a soft break point for marker-based line wrapping.
+	* 
+	* `activation` optionally makes the break cursor-dependent — same
+	* semantics as `addConceal`'s activation parameters.
+	* 
+	* `prefix` optionally draws a glyph run at the head of the continuation
+	* row, shaped `{ text, fg?, bg?, bold?, italic? }` with the same colour
+	* spec `addOverlay` takes (a theme key string or an `[r, g, b]` array).
+	* It is drawn *inside* the `indent` columns rather than in addition to
+	* them, so a wrapped block quote can keep its `▌` down every row without
+	* shifting the text. `indent` grows to fit a prefix wider than it.
+	*/
+	addSoftBreak(bufferId: number, namespace: string, position: number, indent: number, activation?: string | null, scopeStart?: number | null, scopeEnd?: number | null, prefix?: Record<string, unknown> | null): boolean;
 	/**
 	* Clear all soft breaks in a namespace
 	*/
@@ -1614,22 +4315,8 @@ interface EditorAPI {
 	*/
 	clearSoftBreaksInRange(bufferId: number, start: number, end: number): boolean;
 	/**
-	* Submit a view transform for a buffer/split
-	* 
-	* Accepts tokens in the simple format:
-	* {kind: "text"|"newline"|"space"|"break", text: "...", sourceOffset: N, style?: {...}}
-	* 
-	* Also accepts the TypeScript-defined format for backwards compatibility:
-	* {kind: {Text: "..."} | "Newline" | "Space" | "Break", source_offset: N, style?: {...}}
-	*/
-	submitViewTransform(bufferId: number, splitId: number | null, start: number, end: number, tokens: Record<string, unknown>[], layoutHints?: Record<string, unknown>): boolean;
-	/**
-	* Clear view transform for a buffer/split
-	*/
-	clearViewTransform(bufferId: number, splitId: number | null): boolean;
-	/**
 	* Set layout hints (compose width, column guides) for a buffer/split
-	* without going through the view_transform pipeline.
+	* directly.
 	*/
 	setLayoutHints(bufferId: number, splitId: number | null, hints: LayoutHints): boolean;
 	/**
@@ -1640,6 +4327,14 @@ interface EditorAPI {
 	* Clear file explorer decorations for a namespace
 	*/
 	clearFileExplorerDecorations(namespace: string): boolean;
+	/**
+	* Set file explorer slot overrides for a namespace
+	*/
+	setFileExplorerSlots(namespace: string, slots: Record<string, unknown>[]): boolean;
+	/**
+	* Clear file explorer slot overrides for a namespace
+	*/
+	clearFileExplorerSlots(namespace: string): boolean;
 	/**
 	* Add virtual text (inline text that doesn't exist in the buffer)
 	*/
@@ -1654,6 +4349,15 @@ interface EditorAPI {
 	* be RGB arrays or theme-key strings, plus `bold`/`italic`. Theme
 	* keys are resolved at render time so the label follows theme
 	* changes live.
+	* 
+	* `options.padToColumn` (number) pads the text so it *ends* at that
+	* column of the row, instead of the usual single space of inlay
+	* padding — use it for decoration that has to hold a column, such as
+	* the right edge of a box drawn around a block. The padding is
+	* measured as the row is laid out, so it holds the column even for
+	* the frames between an edit and the `lines_changed` that reports it;
+	* a width you compute here cannot, since your view of the buffer
+	* always trails the one being drawn.
 	*/
 	addVirtualTextStyled(bufferId: number, virtualTextId: string, position: number, text: string, options: Record<string, unknown>, before: boolean): boolean;
 	/**
@@ -1669,6 +4373,19 @@ interface EditorAPI {
 	*/
 	clearVirtualTextNamespace(bufferId: number, namespace: string): boolean;
 	/**
+	* Clear virtual lines in a namespace whose anchor byte falls in
+	* `[start, end)`. The per-line analogue of `clearConcealsInRange`, so a
+	* plugin can rebuild one line's virtual lines without nuking the namespace.
+	*/
+	clearVirtualLinesInRange(bufferId: number, namespace: string, start: number, end: number): boolean;
+	/**
+	* Clear *inline* virtual texts whose id starts with `idPrefix` and whose
+	* anchor byte falls in `[start, end)`. The inline analogue of
+	* `clearVirtualLinesInRange`, so a per-line pass can rebuild one line's
+	* inline decorations without dropping the rest of the set.
+	*/
+	clearVirtualTextsInRange(bufferId: number, idPrefix: string, start: number, end: number): boolean;
+	/**
 	* Add a virtual line (full line above/below a position)
 	* 
 	* The `options` object accepts:
@@ -1676,6 +4393,13 @@ interface EditorAPI {
 	* theme-key string (e.g. `"editor.line_number_fg"`).  Theme keys
 	* are resolved at render time so the line follows theme changes.
 	* Both default to `null` (no foreground / transparent background).
+	* * `gutterGlyph` — optional single character (any short string)
+	* rendered in the line-number column on this virtual line's
+	* first visual row. Use to mark e.g. a deletion line with "-"
+	* so the indicator sits next to the deleted content instead
+	* of on the following source line.
+	* * `gutterColor` — color for `gutterGlyph`, same shape as
+	* `fg`/`bg`. Falls back to the theme's line-number fg.
 	*/
 	addVirtualLine(bufferId: number, position: number, text: string, options: Record<string, unknown>, above: boolean, namespace: string, priority: number): boolean;
 	/**
@@ -1683,6 +4407,24 @@ interface EditorAPI {
 	* Returns the user input or null if cancelled
 	*/
 	prompt(label: string, initialValue: string): Promise<string | null>;
+	/**
+	* Open the editor's native Open File browser and wait for a pick
+	* (async) — the terminal analogue of a browser's file-input dialog.
+	* Resolves with the chosen file's absolute path, or null if the
+	* user cancels. The browser anchors where Open File does (the
+	* active file's directory, else the window's working directory),
+	* with the same navigation: Backspace walks up the tree, Tab
+	* descends into directories, and typed input filters or resolves
+	* as a path. No buffer is opened — the path is only returned.
+	* 
+	* `directory` anchors the browser somewhere else (a relative path
+	* resolves against the window's working directory) and typed
+	* relative input then resolves there too. `showHidden` overrides
+	* the config's dotfile visibility for this pick — pass `true` when
+	* the file being picked is itself a dotfile (a tour manifest, an
+	* editorconfig), which the default would hide.
+	*/
+	pickFile(label: string, directory?: string | null, showHidden?: boolean | null): Promise<string | null>;
 	/**
 	* Start an interactive prompt.
 	* 
@@ -1735,7 +4477,7 @@ interface EditorAPI {
 	* 
 	* Uses typed Vec<Suggestion> - serde validates field names at runtime
 	*/
-	setPromptSuggestions(suggestions: PromptSuggestion[]): boolean;
+	setPromptSuggestions(suggestions: PromptSuggestion[], selectedIndex?: number | null): boolean;
 	setPromptInputSync(sync: boolean): boolean;
 	/**
 	* Set the title shown in the floating-overlay prompt's frame
@@ -1750,35 +4492,295 @@ interface EditorAPI {
 	*/
 	setPromptTitle(title: StyledText[]): boolean;
 	/**
+	* Set the footer chrome row of the floating-overlay prompt's
+	* results pane. Plugins use this for hotkey-hint banners
+	* (Orchestrator's `[n] new   [d] dive   [Esc] close` row).
+	* Empty array clears the footer. Has no visible effect on
+	* non-overlay prompts.
+	*/
+	setPromptFooter(footer: StyledText[]): boolean;
+	/**
+	* Centre the floating-overlay prompt's card on the whole frame — 90%
+	* of it, over the dock and sidebar, as the Settings dialog is — instead
+	* of on the chrome area beside the dock. `false` puts it back. Has no
+	* visible effect on non-overlay prompts.
+	*/
+	setPromptFullscreen(fullscreen: boolean): boolean;
+	/**
+	* Set the floating-overlay prompt's input-row status text (right-aligned,
+	* left of the match count). Empty string clears it.
+	*/
+	setPromptStatus(status: string): boolean;
+	/**
+	* Set the floating-overlay prompt's toolbar as a `WidgetSpec` (real,
+	* clickable `Toggle`/`Button` widgets rendered in the header band, in
+	* place of the styled-text title). Pass `null`/`undefined` to clear it.
+	*/
+	setPromptToolbar(specObj: unknown): boolean;
+	/**
+	* Toggle a floating-overlay toolbar control by its widget `key`. The host
+	* owns the toggle's checked state, flips it, and emits a `widget_event`
+	* the plugin can listen for. Lets a plugin route its own Alt+… shortcut
+	* through the same host path as a click / Space on the toggle.
+	*/
+	toggleOverlayToolbarWidget(key: string): boolean;
+	/**
+	* Override the currently-highlighted suggestion row in the
+	* open prompt. The editor clamps `index` to the suggestion
+	* list's bounds and the renderer scrolls it into view on
+	* the next frame. No-op when no prompt is open or the
+	* suggestion list is empty. Typical use: re-opening a
+	* picker and pre-selecting the entry the user last acted on
+	* (Orchestrator highlights the active session).
+	*/
+	setPromptSelectedIndex(index: number): boolean;
+	/**
 	* Define a buffer mode (takes bindings as array of [key, command] pairs)
+	* 
+	* On a widget panel whose keymap is this mode, **the focused control
+	* handles a key first** — a field types and moves its caret, an open
+	* list takes the arrows and Enter, a button takes Enter and Space, Esc
+	* closes a pop-up before the dialog — and a binding gets only the keys
+	* the control does not use. Bind commands ("submit", "close"), not the
+	* controls' own keys.
+	* 
+	* A binding whose third element is `"shortcut"` —
+	* `["C-Enter", "submit", "shortcut"]` — is a **dialog-wide shortcut**
+	* instead: it runs ahead of any control, wherever focus is. Keep that
+	* list short and made of chords no control uses.
+	* 
+	* A binding whose third element is `"on:a,b"` —
+	* `["Up", "history_prev", "on:name,cmd"]` — belongs to the controls
+	* named: it applies only while one of those widgets holds the panel's
+	* focus, and on any other control the key is left to the panel's
+	* defaults (↑/↓ move focus to the control above or below). Use it for a
+	* command that is about one field, rather than binding the key for the
+	* whole dialog and forwarding it back.
 	*/
 	defineMode(name: string, bindingsArr: string[][], readOnly?: boolean, allowTextInput?: boolean, inheritNormalBindings?: boolean): boolean;
 	/**
-	* Set the global editor mode
+	* Set the active window's editor mode — a plugin mode scoped to that
+	* window, such as `markdown-source`. It outranks the editor-wide input
+	* mode in that window and is invisible in every other. `null` clears
+	* it. A modal-editing personality that should apply everywhere (vi)
+	* belongs in `setInputMode` instead.
 	*/
 	setEditorMode(mode: string | null): boolean;
 	/**
-	* Get the current editor mode
+	* Set the editor-wide input mode — a modal-editing personality such as
+	* vi (`"vi-normal"`, `"vi-insert"`, …). It applies in every window,
+	* including windows created later, and nothing window-scoped clears it.
+	* Keys resolve against a focused panel's mode, then the buffer's, then
+	* the window's editor mode, then this, then the base keymap. `null`
+	* turns it off.
+	*/
+	setInputMode(mode: string | null): boolean;
+	/**
+	* Which widget holds focus in one of this plugin's mounted panels —
+	* its key, or `""` when nothing is focused or the panel is not mounted.
+	* 
+	* The host owns a panel's focus: Tab, a click, a control's own move and
+	* `setFocusKey` all write the one fact this reads. Read it rather than
+	* mirroring focus from `focus` events — every `widget_event` also carries
+	* it, as `focus_key`.
+	*/
+	getPanelFocusKey(panelId: number): string;
+	/**
+	* Get the active window's editor mode (see `setEditorMode`)
 	*/
 	getEditorMode(): string | null;
 	/**
-	* Close a split
+	* Get the editor-wide input mode (see `setInputMode`)
+	*/
+	getInputMode(): string | null;
+	/**
+	* Close a split.
+	* 
+	* Queued, like every layout mutation: the returned bool only reports that
+	* the command was sent, not that it took effect, and a read issued right
+	* after it still sees the old state. `await editor.flush()` before
+	* reading back.
 	*/
 	closeSplit(splitId: number): boolean;
 	/**
-	* Set the buffer displayed in a split
+	* Show one of a split's existing tabs. To *move* a buffer into a pane —
+	* and take it out of the pane it was in — use `moveBufferToSplit`.
+	* 
+	* Queued, like every layout mutation: the returned bool only reports that
+	* the command was sent, not that it took effect, and a read issued right
+	* after it still sees the old state. `await editor.flush()` before
+	* reading back.
 	*/
 	setSplitBuffer(splitId: number, bufferId: number): boolean;
 	/**
-	* Focus a specific split
+	* Move focus to a split.
+	* 
+	* To open something without taking focus in the first place, prefer
+	* `splitWindow({ keepFocus: true })` — one call, and the user's cursor
+	* never moves.
+	* 
+	* Queued, like every layout mutation: the returned bool only reports that
+	* the command was sent, not that it took effect, and a read issued right
+	* after it still sees the old state. `await editor.flush()` before
+	* reading back.
 	*/
 	focusSplit(splitId: number): boolean;
 	/**
-	* Set scroll position of a split
+	* Create a new editor session rooted at `root`. `root` must be
+	* an absolute path; relative paths are rejected by the editor
+	* (logged, no session created). The new session's id is
+	* reported via the `window_created` hook payload — plugins
+	* that need the id should listen for that event rather than
+	* polling `listWindows`.
+	* 
+	* Returns `false` only when the IPC channel to the editor is
+	* closed (editor is shutting down).
+	*/
+	createWindow(root: string, label: string): boolean;
+	/**
+	* Make the session with id `id` the active one. No-op if
+	* already active. Errors (id not found) are logged on the
+	* editor side; the JS caller can verify by reading
+	* `activeWindow()` after.
+	* 
+	* **Not every id you can read is a window id.** The orchestrator's
+	* `listWorkspaces()` reports a *negative* `windowId` for a workspace it
+	* discovered on disk but has never activated — there is no window yet,
+	* so the negative value is a placeholder, not a handle. Passing one here
+	* returns `false`; to open such a workspace use
+	* `getPluginApi("orchestrator").focusWorkspace(workspaceId)`, which
+	* attaches a session at the worktree first.
+	* 
+	* Returns `false` for any non-positive id rather than throwing. It used
+	* to be declared as an unsigned integer, so a negative id failed inside
+	* the JS→Rust conversion with `Error converting from js 'f64' into type
+	* 'u64': Underflow` — an exception, from a line that looked fine, naming
+	* nothing the caller had written.
+	*/
+	setActiveWindow(id: number): boolean;
+	/**
+	* Switch the active window with a directional wipe on the
+	* incoming content. `from_edge`: "top" | "bottom" | "left" |
+	* "right". See `PluginCommand::SetActiveWindowAnimated`.
+	* 
+	* Same id rules as `setActiveWindow`: a non-positive id returns `false`.
+	*/
+	setActiveWindowAnimated(id: number, fromEdge: string): boolean;
+	/**
+	* Restrict (and order) the windows that Next/Prev Window cycle
+	* through to `ids`, in this order. An empty array clears the
+	* override (back to every window, by id). Non-open ids are skipped
+	* at cycle time. See `PluginCommand::SetWindowCycleOrder`.
+	*/
+	setWindowCycleOrder(ids: number[]): boolean;
+	/**
+	* Close session `id`. Refuses to close the active session or
+	* the base session (id 1). Logs and no-ops on failure.
+	*/
+	closeWindow(id: number): boolean;
+	/**
+	* Forget a directory's persisted workspace so a permanently deleted
+	* or archived in-place session does not reappear on the next launch.
+	* `closeWindow` only drops the live window — this removes the on-disk
+	* registry file the session discovery would otherwise rediscover.
+	* Call it *after* `closeWindow` for a session whose directory stays
+	* on disk (a worktree-owning session is forgotten by removing its
+	* worktree instead). No-op if nothing is persisted for `root`.
+	*/
+	deleteWorkspace(root: string): boolean;
+	/**
+	* Eagerly initialise an inactive session's per-session state
+	* (file tree walk, ignore matcher, etc.) without diving.
+	* No-op for the active session or unknown id.
+	*/
+	prewarmWindow(id: number): boolean;
+	/**
+	* Register a `notify`-backed watch on `path`. Returns a
+	* promise that resolves to a numeric `handle` (also passed
+	* in subsequent `path_changed` event payloads). The promise
+	* rejects on `notify` errors (path missing, kernel limit).
+	* 
+	* `recursive` defaults to `false`. Non-recursive watches
+	* cover the path itself plus its direct children for
+	* directories — see `services/file_watcher.rs` for the
+	* rationale.
+	*/
+	watchPath(path: string, recursive?: boolean): Promise<number>;
+	/**
+	* Drop a watcher by its handle. Unknown handles are
+	* silently ignored.
+	*/
+	unwatchPath(handle: number): boolean;
+	/**
+	* Tell the editor that the floating-overlay prompt's
+	* preview pane should render the entire split tree of
+	* session `id` natively. `0` (or any unknown id) clears the
+	* override and the preview falls back to the existing
+	* path-based phantom-leaf renderer.
+	* 
+	* Orchestrator calls this on each prompt-selection-change so
+	* the right pane shows the highlighted session's full
+	* editor UI live — splits, terminals, syntax highlighting,
+	* decorations — at native rendering cost.
+	*/
+	previewWindowInRect(id: number): boolean;
+	/**
+	* Clear the session-preview override. Equivalent to
+	* `previewWindowInRect(0)` but reads better at call sites.
+	*/
+	clearWindowPreview(): boolean;
+	/**
+	* All editor sessions, sorted by id (creation order). Always
+	* non-empty (the base session is always present).
+	*/
+	listWindows(): WindowInfo[];
+	/**
+	* The currently active session id. Always present in
+	* `listWindows()`.
+	*/
+	activeWindow(): number;
+	/**
+	* Scroll a widget-panel buffer so the widget with `key` sits at the
+	* top of its split, with the cursor on it.
+	* 
+	* The panel already knows where it painted every keyed widget, so
+	* a page navigating to its own content asks rather than derives.
+	* Deriving means painting, reading the buffer text back, matching
+	* your own captions as strings and converting line numbers to byte
+	* offsets — which is what this replaces, and which broke twice in
+	* the welcome screen before it did.
+	* 
+	* A widget spanning several rows (a card whose rows share one key)
+	* anchors at its top. Unknown keys are a no-op.
+	* 
+	* Queued like every layout mutation: `await editor.flush()` before
+	* reading back.
+	*/
+	scrollToWidget(bufferId: number, key: string, align?: ScrollAlign): boolean;
+	/**
+	* Set the scroll position of a split.
+	* 
+	* Queued, like every layout mutation: the returned bool only reports that
+	* the command was sent, not that it took effect, and a read issued right
+	* after it still sees the old state. `await editor.flush()` before
+	* reading back.
 	*/
 	setSplitScroll(splitId: number, topByte: number): boolean;
 	/**
-	* Set the ratio of a split (0.0 to 1.0, 0.5 = equal)
+	* Resize the split that `split_id` lives in.
+	* 
+	* `split_id` is a leaf id (as returned by `getActiveSplitId`,
+	* `listSplits`, `BufferInfo.splits`, `createTerminal`); the editor
+	* resolves it to its parent split container and sets that container's
+	* ratio, moving the divider between this pane and its sibling. `ratio`
+	* is the fraction of space given to the container's FIRST child
+	* (0.0–1.0, 0.5 = equal), clamped to [0.1, 0.9]. A leaf with no parent
+	* container (the only pane) is a no-op.
+	* 
+	* Queued, like every layout mutation: the returned bool only reports that
+	* the command was sent, not that the resize succeeded, and a read issued
+	* right after it still sees the old widths. `await editor.flush()` before
+	* reading back.
 	*/
 	setSplitRatio(splitId: number, ratio: number): boolean;
 	/**
@@ -1811,6 +4813,19 @@ interface EditorAPI {
 	*/
 	setBufferShowCursors(bufferId: number, show: boolean): boolean;
 	/**
+	* Choose the grammar a virtual buffer is highlighted with.
+	* 
+	* Panel buffers are named `*<panel id>*`, which resolves to no
+	* grammar; a plugin composing a known text shape into one calls this
+	* so the host highlights it instead of the plugin painting overlays.
+	*/
+	setBufferLanguage(bufferId: number, name: string): boolean;
+	/**
+	* Show old/new diff line numbers in a composed diff stream's gutter,
+	* derived by the host from the stream's `@@` headers.
+	*/
+	setBufferDiffGutter(bufferId: number, enabled: boolean): boolean;
+	/**
 	* Set a line indicator in the gutter
 	*/
 	setLineIndicator(bufferId: number, line: number, namespace: string, symbol: string, r: number, g: number, b: number, priority: number): boolean;
@@ -1823,9 +4838,82 @@ interface EditorAPI {
 	*/
 	clearLineIndicators(bufferId: number, namespace: string): boolean;
 	/**
-	* Enable or disable line numbers for a buffer
+	* Replace this namespace's scrollbar markers for a buffer.
+	* 
+	* Markers are painted on the vertical scrollbar track at positions
+	* proportional to their location in the buffer, so marked content is
+	* visible at a glance even when it is scrolled off screen. Each marker is
+	* positioned by byte offset (`position`, preferred — it is exact on files
+	* of any size) or by 0-based `line`, optionally spans to `end`, and
+	* carries an RGB triple or a theme key as its `color`.
+	* 
+	* The set is replaced atomically, so a refresh never renders a partially
+	* rebuilt set.
+	*/
+	setScrollbarMarkers(bufferId: number, namespace: string, markers: ScrollbarMarker[]): boolean;
+	/**
+	* Replace only the scrollbar markers currently anchored in
+	* `[start, end)`, leaving this namespace's markers elsewhere in the
+	* buffer untouched.
+	* 
+	* This is the primitive for plugins that decorate the viewport as it
+	* scrolls (a `lines_changed` producer): publish the region you just
+	* scanned without resending — or losing — the rest of the file.
+	*/
+	setScrollbarMarkersInRange(bufferId: number, namespace: string, start: number, end: number, markers: ScrollbarMarker[]): boolean;
+	/**
+	* Remove all scrollbar markers in a namespace
+	*/
+	clearScrollbarMarkers(bufferId: number, namespace: string): boolean;
+	/**
+	* Show or hide line numbers for a buffer **on the user's behalf**.
+	* 
+	* This records the same explicit per-buffer pin as "Toggle Line Numbers
+	* (Current Buffer)": it beats any mode default, and is persisted with the
+	* rest of the per-file workspace state. Use it for a setting the user
+	* asked for — vi's `:set number` / `:set nonumber` are exactly that, a
+	* typed command that happens to arrive through a plugin.
+	* 
+	* A mode stating its own preference for the buffers it has taken over
+	* wants `setLineNumbersDefault` instead: re-asserting the pin from a
+	* `buffer_activated` handler overwrites whatever the user chose
+	* (issue #2931).
 	*/
 	setLineNumbers(bufferId: number, enabled: boolean): boolean;
+	/**
+	* Set this plugin's line-number *default* for a buffer, the way
+	* `setFoldIndicators` does for the gutter's fold arrows.
+	* 
+	* Pass `null` to withdraw the plugin's opinion and fall back to the
+	* user's own setting. The plugin's value is stored separately from that
+	* setting and is never persisted, so it can neither overwrite a
+	* deliberate choice — "Toggle Line Numbers (Current Buffer)" and
+	* `setLineNumbers` still win while this is set — nor leak into the saved
+	* session. A mode that hides the gutter should still clear its value on
+	* the way out.
+	*/
+	setLineNumbersDefault(bufferId: number, enabled: boolean | null): boolean;
+	/**
+	* Show or hide the gutter's fold indicators (`▾` / `▸`) for a buffer in
+	* the active split, the way `setLineNumbers` does for line numbers.
+	* 
+	* Pass `null` to withdraw the plugin's opinion and fall back to the
+	* user's own setting. The plugin's value is stored separately from that
+	* setting and is never persisted, so it can neither overwrite a
+	* deliberate choice — "Toggle Folding Indicators (Current Buffer)" still
+	* wins while this is set — nor leak into the saved session. A mode that
+	* hides them should still clear its value on the way out.
+	*/
+	setFoldIndicators(bufferId: number, enabled: boolean | null): boolean;
+	/**
+	* Enable or disable indentation guides for a buffer, overriding the global
+	* `editor.indentation_guide` setting. Tool views that render non-editable
+	* content (e.g. the Git Log commit-detail diff) disable them, and so does
+	* markdown compose mode. `null` withdraws the override rather than forcing
+	* guides on, so a buffer leaving compose gets back whatever the user's own
+	* settings resolve to — the same shape `setFoldIndicators` uses.
+	*/
+	setIndentationGuide(bufferId: number, enabled: boolean | null): boolean;
 	/**
 	* Set the view mode for a buffer ("source" or "compose")
 	*/
@@ -1843,6 +4931,32 @@ interface EditorAPI {
 	*/
 	getViewState(bufferId: number, key: string): unknown;
 	/**
+	* Create or replace an interval marker `[start, end)` with `payload`,
+	* keyed by `key`, on the given buffer. The editor keeps `start`/`end`
+	* shifted across edits; an edit inside the range is the plugin's signal
+	* (via after_insert/after_delete) to re-parse and update or delete it.
+	*/
+	createMarker(bufferId: number, key: string, start: number, end: number, payload: unknown): boolean;
+	/**
+	* Update an existing marker's payload (keeping its current byte range).
+	* Returns false if no marker with `key` exists on the buffer.
+	*/
+	updateMarker(bufferId: number, key: string, payload: unknown): boolean;
+	/**
+	* Delete a marker by key. Returns false if it did not exist.
+	*/
+	deleteMarker(bufferId: number, key: string): boolean;
+	/**
+	* Return all markers on the buffer whose range overlaps `[start, end)`,
+	* as an array of `{ id, start, end, payload }`. O(n) over the buffer's
+	* markers (a handful for typical documents).
+	*/
+	queryMarkers(bufferId: number, start: number, end: number): unknown;
+	/**
+	* Return a single marker by key as `{ id, start, end, payload }`, or null.
+	*/
+	getMarker(bufferId: number, key: string): unknown;
+	/**
 	* Set plugin-managed global state (write-through to snapshot + command for persistence).
 	* State is automatically isolated per plugin using the plugin's name.
 	* TODO: Need to think about plugin isolation / namespacing strategy for these APIs.
@@ -1854,6 +4968,22 @@ interface EditorAPI {
 	* TODO: Need to think about plugin isolation / namespacing strategy for these APIs.
 	*/
 	getGlobalState(key: string): unknown;
+	/**
+	* Set per-session state on the **active** session. Same
+	* shape as `setGlobalState` (write-through to snapshot +
+	* dispatched to editor; null/undefined deletes), but the
+	* underlying storage lives on `Session.plugin_state` and
+	* swaps with the rest of session state on `setActiveWindow`.
+	* Plugins that genuinely want per-project state use this;
+	* Orchestrator itself uses `setGlobalState` because its session
+	* list lives above session boundaries.
+	*/
+	setWindowState(key: string, value: unknown): boolean;
+	/**
+	* Get per-session state from the **active** session
+	* (snapshot read). `undefined` if missing.
+	*/
+	getWindowState(key: string): unknown;
 	/**
 	* Create a scroll sync group for anchor-based synchronized scrolling
 	*/
@@ -1879,6 +5009,23 @@ interface EditorAPI {
 	*/
 	showActionPopup(opts: ActionPopupOptions): boolean;
 	/**
+	* Contribute a row to one of the menu bar's menus (e.g. a "Show Dock"
+	* toggle under "View"). The target menu and the neighbour named by
+	* `after` / `before` are matched by stable id (a menu `id`, an item's
+	* `action`) as well as by display label, so the placement survives a
+	* locale change. Naming a menu that doesn't exist is a no-op.
+	* 
+	* Takes a typed AddMenuItemOptions struct - serde validates field
+	* names at runtime.
+	*/
+	addMenuItem(opts: AddMenuItemOptions): boolean;
+	/**
+	* Contribute (or replace, or clear) menu rows for the LSP-Servers
+	* popup. Pass an empty `items` to clear this plugin's slice for
+	* the given language. See `PluginCommand::SetLspMenuContributions`.
+	*/
+	setLspMenuContributions(pluginId: string, language: string, items: TsLspMenuItem[]): boolean;
+	/**
 	* Disable LSP for a specific language
 	*/
 	disableLspForLanguage(language: string): boolean;
@@ -1886,6 +5033,17 @@ interface EditorAPI {
 	* Restart LSP server for a specific language
 	*/
 	restartLspForLanguage(language: string): boolean;
+	/**
+	* Claim an LSP URI scheme (e.g. "slang-synth"). LSP navigations that
+	* resolve to a non-file URI with this scheme are routed to the
+	* `lsp_open_external_uri` hook instead of the core's fallback message.
+	*/
+	registerLspUriScheme(scheme: string): boolean;
+	/**
+	* Mark the buffer backing `path` read-only. Race-free right after
+	* `openFile` because both are FIFO commands.
+	*/
+	markFileReadOnly(path: string): boolean;
 	/**
 	* Set the workspace root URI for a specific language's LSP server
 	* This allows plugins to specify project roots (e.g., directory containing .csproj)
@@ -1920,13 +5078,67 @@ interface EditorAPI {
 	*/
 	closeBufferGroup(groupId: number): boolean;
 	/**
+	* Switch a virtual buffer's mode — the keybinding set that applies
+	* while it is focused.
+	* 
+	* A panel that grows a text field (an in-panel filter) needs the
+	* single-key commands of its normal mode to stop firing while the
+	* user types; giving the panel a text-input mode for the duration
+	* does that without the plugin re-registering bindings. Modes are
+	* declared with `defineMode`; a mode name with no definition falls
+	* back to the global bindings.
+	*/
+	setBufferMode(bufferId: number, mode: string): boolean;
+	/**
+	* Show or hide one panel of a buffer group, without tearing the
+	* group down.
+	* 
+	* The panel's buffer, its content and its scroll position all
+	* survive being hidden — only the group's split tree changes, so
+	* the remaining panels take over the freed space and a re-shown
+	* panel comes back where it was. Use it for optional sidebars a
+	* mode wants to toggle (a file list, a comments rail) instead of
+	* closing and recreating the group.
+	* 
+	* Hiding a panel that holds focus moves focus to a panel that is
+	* still rendered; focusing a hidden panel is a no-op. Returns
+	* `false` if the group or panel is unknown, or if the call would
+	* hide the group's last visible panel.
+	* 
+	* Queued, like every layout mutation: the returned bool only reports
+	* that the command was sent.
+	*/
+	setBufferGroupPanelVisible(groupId: number, panelName: string, visible: boolean): boolean;
+	/**
 	* Focus a specific panel within a buffer group
 	*/
 	focusBufferGroupPanel(groupId: number, panelName: string): boolean;
 	/**
-	* Set virtual buffer content (takes array of entry objects)
+	* Re-point a buffer-group's panel at a different buffer id.
 	* 
-	* Note: entries should be TextPropertyEntry[] - uses manual parsing for HashMap support
+	* Streaming plugins (e.g. git-log) allocate one file-backed
+	* buffer per item and call this on navigation to swap which
+	* buffer the panel displays — instead of mutating a single
+	* shared buffer's contents. Resolves with `true` on success.
+	*/
+	setBufferGroupPanelBuffer(groupId: number, panelName: string, bufferId: number): Promise<boolean>;
+	/**
+	* Replace a virtual buffer's content with a list of styled **spans**.
+	* 
+	* Spans are concatenated *verbatim*: they are runs of text, not lines,
+	* and nothing inserts separators for you. `[{text:"a"},{text:"b"}]` is
+	* the single line `ab`; for two lines, write `[{text:"a\n"},{text:"b\n"}]`.
+	* A buffer built without those newlines reports a plausible `length` and
+	* a `lineCount` of 1 — read it back from `getBufferInfo` if it matters,
+	* since otherwise the mistake is only visible on screen.
+	* 
+	* If you are an agent putting text in front of a human, prefer writing a
+	* file and opening it (`splitWindow({ file })` /
+	* `openFileInSplit(splitId, path)`). A file buffer gives you syntax
+	* highlighting, search, save, and renders ANSI escape codes as colour —
+	* so command output can go straight in. Virtual buffers exist for
+	* plugin-owned panels: ephemeral, styled per span, driven by a mode's
+	* keybindings.
 	*/
 	setVirtualBufferContent(bufferId: number, entriesArr: Record<string, unknown>[]): boolean;
 	/**
@@ -1934,9 +5146,133 @@ interface EditorAPI {
 	*/
 	getTextPropertiesAtCursor(bufferId: number): TextPropertiesAtCursor;
 	/**
-	* Spawn a process (async, returns request_id)
+	* Mount a declarative widget panel inside a virtual buffer.
+	* 
+	* `spec` is a `WidgetSpec` JSON tree (see fresh.d.ts for the
+	* shape). The host renders the spec into the buffer; subsequent
+	* `updateWidgetPanel` calls re-render the panel against the
+	* previously-mounted spec.
+	* 
+	* Returns true on successful queue, false if the IPC channel is
+	* closed.
 	*/
-	spawnProcess(command: string, args: string[], cwd?: string): ProcessHandle<SpawnResult>;
+	mountWidgetPanel(panelId: number, bufferId: number, specObj: unknown, optionsObj?: WidgetPanelOptions): boolean;
+	/**
+	* Replace the spec of a previously-mounted widget panel.
+	* No-op if the panel id was never mounted.
+	*/
+	updateWidgetPanel(panelId: number, specObj: unknown): boolean;
+	/**
+	* Unmount a previously-mounted widget panel. The plugin retains
+	* ownership of the underlying virtual buffer.
+	*/
+	unmountWidgetPanel(panelId: number): boolean;
+	/**
+	* Route a keystroke / nav action to the panel's focused widget.
+	* 
+	* `action` is a `WidgetAction` JSON object — see fresh.d.ts for
+	* the shapes (`{kind: "focusAdvance", delta: 1}` etc.). Plugin's
+	* `defineMode` bindings dispatch into here for keys handled by
+	* the widget layer; the host runtime acts on the panel's
+	* currently focused widget and fires `widget_event` as
+	* appropriate.
+	*/
+	widgetCommand(panelId: number, actionObj: unknown): boolean;
+	/**
+	* Apply a targeted mutation to a mounted widget panel — the
+	* IPC fast path. Use instead of `updateWidgetPanel` when the
+	* model change touches a single widget; the host applies the
+	* mutation in place without re-transmitting the full spec.
+	* See `WidgetMutation` in fresh.d.ts for the shapes.
+	*/
+	widgetMutate(panelId: number, mutationObj: unknown): boolean;
+	/**
+	* Mount a declarative widget panel as a centered floating
+	* overlay (not bound to any virtual buffer).
+	*/
+	mountFloatingWidget(panelId: number, specObj: unknown, widthPct: number, heightPct: number, asDock?: boolean, focusMarker?: boolean, title?: string, closable?: boolean, startBlurred?: boolean, mode?: string, labelAlign?: string): boolean;
+	/**
+	* Mount a declarative widget panel as a **sidebar section**: a titled,
+	* collapsible section of the file explorer's column, appended after
+	* the explorer and any section already there. The sidebar is shown if
+	* it was hidden.
+	* 
+	* `rows` is the section's requested body height in rows (`0` shares the
+	* column with the explorer); a divider the user has dragged overrides
+	* it. `opts.closable` (default `true`) puts a `×` on the header that
+	* removes the section and fires the panel's `cancel` `widget_event`;
+	* `opts.startBlurred` (default `false`) mounts without taking keyboard
+	* focus.
+	* 
+	* The section is an ordinary panel: `updateFloatingWidget(panelId, spec)`
+	* replaces its content, `unmountFloatingWidget(panelId)` removes the
+	* section, `widgetMutate` / `widgetCommand` apply, and its hits arrive
+	* through the `widget_event` hook with this `panelId` unchanged.
+	* `floatingPanelControl(panelId, "sidebar_rows", n)` changes the
+	* requested rows, `"focus"` / `"blur"` work as for the dock, and
+	* `"dock"` / `"center"` re-anchor the panel out of the sidebar (with
+	* `"sidebar"` bringing a dock or centered panel in). Mounting an id that
+	* is already a section replaces its content in place.
+	*/
+	mountSidebarSection(panelId: number, specObj: unknown, title: string, rows: number, opts?: {
+		closable?: boolean;
+		startBlurred?: boolean;
+		scope?: {
+			buffer: number;
+		} | {
+			window: number;
+		} | "editor";
+	}): boolean;
+	/**
+	* Replace the spec of the currently-mounted floating widget panel.
+	*/
+	updateFloatingWidget(panelId: number, specObj: unknown): boolean;
+	/**
+	* Tear down the floating widget panel.
+	*/
+	unmountFloatingWidget(panelId: number): boolean;
+	/**
+	* Control a mounted floating panel's placement / focus without
+	* re-sending its spec. `op`: "dock" (re-anchor as the left dock and
+	* focus; `arg` unused — the width is the editor's), "dock_width"
+	* (`arg` = width in columns; sticks like a drag, across resizes and
+	* launches), "center", "focus", "blur", "fullscreen" (`arg != 0` makes
+	* a centered panel cover the whole frame over the dock), "sidebar"
+	* (`arg` = requested rows; re-anchors the panel as a sidebar section
+	* under the file explorer — "dock" / "center" re-anchor it back out),
+	* "sidebar_rows" (`arg` = requested rows for a section; a divider the
+	* user has dragged wins). See `PluginCommand::FloatingPanelControl`.
+	*/
+	floatingPanelControl(panelId: number, op: string, arg: number): boolean;
+	/**
+	* Spawn a process (async, returns request_id)
+	* 
+	* **No shell is involved.** `command` is executed directly, so quoting,
+	* globbing, `|`, `&&`, `>` and `$VAR` are not interpreted — pass the
+	* program and its arguments already split:
+	* 
+	* ```js
+	* await editor.spawnProcess("gh", ["api", "graphql", "-f", query], repoDir);
+	* ```
+	* 
+	* Wrapping the call in `/bin/sh -lc "…"` to get shell behaviour is
+	* usually a mistake: a login shell sources the user's profile, which is
+	* slow and can block outright.
+	* 
+	* The child inherits the **editor's** environment, including `PATH`, so
+	* `git`, `gh` and anything else the user can run from their shell
+	* resolves by bare name — no absolute paths needed.
+	* 
+	* `cwd` is the third argument; without it the child inherits the
+	* editor's working directory, which is not necessarily the workspace you
+	* meant.
+	* 
+	* Optional 4th argument `stdoutTo: string` pipes the child's stdout
+	* directly into the named file instead of buffering it. The
+	* resolved `SpawnResult.stdout` is empty in that case; the bytes
+	* land on disk for `openFile` to pick up as a file-backed buffer.
+	*/
+	spawnProcess(command: string, args: string[], cwd?: string, stdoutTo?: string): ProcessHandle<SpawnResult>;
 	/**
 	* Spawn a process on the host regardless of the active authority.
 	* 
@@ -1952,16 +5288,51 @@ interface EditorAPI {
 	* The payload is a JS object describing filesystem + spawner +
 	* terminal wrapper + display label. The canonical schema lives in
 	* the `AuthorityPayload` type in `fresh-editor`; plugins should
-	* hand-build objects that match it. Fire-and-forget: the editor
-	* restarts as part of the transition, so the plugin is reloaded
-	* before any follow-up work can run on this call's return value.
+	* hand-build objects that match it. Fire-and-forget: returns before the
+	* authority is live and reloads nothing, so follow-up work belongs in an
+	* `authority_changed` handler.
 	*/
 	setAuthority(payload: AuthorityPayload): boolean;
 	/**
-	* Restore the default local authority. Same restart semantics as
+	* Restore the default local authority on this window. Same semantics as
 	* `setAuthority`.
 	*/
 	clearAuthority(): void;
+	/**
+	* Attach to a remote agent that needs a live connection (an SSH host or a
+	* `kubectl exec` agent in a Kubernetes pod). The connect is asynchronous —
+	* the editor spawns the carrier, bootstraps the agent and builds the
+	* session in the background — and this returns a promise that settles on
+	* the real outcome:
+	* 
+	* * resolves once the session (authority + window) is fully
+	* constructed, so a caller can keep its dialog open until there is a
+	* real session to show;
+	* * rejects with the failure reason (e.g. ssh "Could not resolve
+	* hostname") if the connect or window creation fails — in which case
+	* no window is created and the editor stays on its current authority.
+	* 
+	* The payload schema (`RemoteAgentSpec`) lives in `fresh-editor`;
+	* plugins hand-build an object matching it.
+	*/
+	attachRemoteAgent(payload: RemoteAgentSpec): Promise<void>;
+	/**
+	* Cancel any in-flight `attachRemoteAgent` connect — the New-Session
+	* dialog's Cancel. The pending promise rejects with "cancelled" and the
+	* background connect's late result is discarded, so no window is built.
+	* A no-op when nothing is connecting.
+	*/
+	cancelRemoteAgent(): void;
+	/**
+	* Activate an environment: set the live env recipe (`snippet` run in
+	* `dir`). Applied to every spawn, re-evaluated on demand — no restart.
+	* Honored only when the workspace is Trusted.
+	*/
+	setEnv(snippet: string, dir: string | null): void;
+	/**
+	* Deactivate the environment — spawns return to the inherited env.
+	*/
+	clearEnv(): void;
 	/**
 	* Override the Remote Indicator's displayed state. Plugins call
 	* this to surface lifecycle transitions that the authority layer
@@ -1977,9 +5348,8 @@ interface EditorAPI {
 	* ```
 	* 
 	* The override sticks until replaced or cleared via
-	* `clearRemoteIndicatorState`. Editor restart (e.g. on
-	* `setAuthority`) resets it — plugins must reassert after a
-	* post-restart init if they want the override to persist.
+	* `clearRemoteIndicatorState`. It survives an authority change but not a
+	* relaunch.
 	*/
 	setRemoteIndicatorState(state: RemoteIndicatorStatePayload): boolean;
 	/**
@@ -1988,15 +5358,172 @@ interface EditorAPI {
 	*/
 	clearRemoteIndicatorState(): void;
 	/**
+	* Fetch a URL over HTTP(S) and stream the response body into `target_path`.
+	* 
+	* Resolves with a `SpawnResult`-shaped value: `exit_code` is `0` on a
+	* 2xx response (file written), the HTTP status code on non-2xx
+	* (target file untouched), and `-1` on transport errors. `stderr`
+	* carries an error message in the non-success cases; `stdout` is
+	* always empty.
+	* 
+	* This uses the editor's built-in HTTP client (`ureq`), so plugins
+	* don't need `curl`/`wget` on PATH.
+	*/
+	httpFetch(url: string, targetPath: string): ProcessHandle<SpawnResult>;
+	/**
 	* Wait for a process to complete and get its result (async)
 	*/
 	spawnProcessWait(processId: number): Promise<SpawnResult>;
 	/**
-	* Get buffer text range (async, returns request_id)
+	* Read buffer text.
+	* 
+	* `getBufferText(id)` returns the **whole buffer** — the common case,
+	* and the one that used to require reading `length` from
+	* `getBufferInfo` and passing it back. `getBufferText(id, start, end)`
+	* still reads a byte range, so existing callers are unaffected.
+	* 
+	* Byte offsets, not character or line offsets.
 	*/
-	getBufferText(bufferId: number, start: number, end: number): Promise<string>;
+	getBufferText(bufferId: number, start?: number, end?: number): Promise<string>;
+	/**
+	* Register a diff baseline for a buffer (async). `kind` is one of
+	* "saved" | "disk" | "gitRef" | "gitIndex"; `gitRef` carries the ref
+	* for kind "gitRef". Resolves with the baseline id once the
+	* reference content is loaded host-side — no file content ever
+	* crosses the plugin bridge. Baselines are dropped automatically
+	* when their buffer closes, or explicitly via
+	* `releaseDiffBaseline`.
+	*/
+	registerDiffBaseline(bufferId: number, kind: string, gitRef: string | null): Promise<number>;
+	/**
+	* Diff a buffer's live content against a registered baseline
+	* (async). Resolves with a `DiffBaselineResult`; check its
+	* `revision` against the buffer's current version before anchoring
+	* decorations on the hunks.
+	*/
+	diffAgainstBaseline(bufferId: number, baselineId: number): Promise<DiffBaselineResult>;
+	/**
+	* Diff two registered baselines against each other (async) — e.g.
+	* disk vs HEAD, the git-gutter comparison. Resolves with a
+	* `DiffBaselineResult` whose `revision` is 0.
+	*/
+	diffBaselinePair(oldBaselineId: number, newBaselineId: number): Promise<DiffBaselineResult>;
+	/**
+	* Fetch baseline lines for `(startLine, count)` ranges in one
+	* batched call (async). Lines come back without trailing newlines,
+	* grouped per requested range — fetch only the old-side lines a
+	* diff view actually renders.
+	*/
+	getBaselineLines(baselineId: number, ranges: number[][]): Promise<string[][]>;
+	/**
+	* Reload a baseline's reference content (async; call after a HEAD
+	* move or an external write). Resolves once the fresh content is
+	* serving.
+	*/
+	refreshDiffBaseline(baselineId: number): Promise<void>;
+	/**
+	* Drop a registered diff baseline.
+	*/
+	releaseDiffBaseline(baselineId: number): void;
+	/**
+	* Run `handlerName` every `intervalMs` milliseconds until cancelled.
+	* Returns a timer id for `clearInterval`.
+	* 
+	* The alternative — a detached `while (alive) { await editor.delay(ms);
+	* … }` loop — does work, and the bundled dashboard plugin uses one. But
+	* it puts three obligations on you that a timer discharges for free:
+	* 
+	* 1. **A throw anywhere in the loop body ends it, silently.** The loop
+	* is a detached async function, so the rejection has nowhere to
+	* surface; the panel simply stops updating, with nothing in the log
+	* pointing at why. Every `await` inside must be individually
+	* guarded. A timer handler's throw is caught and logged by the host,
+	* and the *next* tick still fires.
+	* 2. **You must cancel it yourself.** A loop keeps running after its
+	* plugin is unloaded or reloaded until its own guard notices, so it
+	* needs a liveness check that survives a reload — an identity check
+	* (`myBufferId === currentBufferId`), not a boolean, or a reopened
+	* panel ends up with two loops. Timers are cancelled on unload.
+	* 3. **The first iteration is one period late** unless you also do the
+	* work once before entering the loop.
+	* 
+	* A loop is still the better shape when each iteration's decision
+	* depends on the last one's result, or when you want a single ticker
+	* driving many items on their own schedules (again: see dashboard.ts,
+	* which ticks at 1s and re-runs a section only once its own TTL has
+	* expired, so cost scales with the sum of the sections' rates rather
+	* than tick-rate × section-count).
+	* 
+	* The handler is named, not passed as a function, for the same reason
+	* `registerCommand` takes a name: the host invokes it by looking it up
+	* on `globalThis`. Declare it with `registerHandler("myTick", fn)`.
+	* 
+	* The handler may be `async`; a fire is not awaited, and a slow handler
+	* does not delay the editor. Ticks are *not* queued — if a fire is
+	* still outstanding when the next is due, the next simply happens, so
+	* guard re-entrancy yourself (`if (inFlight) return;`) when a tick can
+	* outlast its period.
+	* 
+	* Timers are cancelled automatically when the owning plugin is unloaded
+	* or reloaded, so a hot-reload during development does not leave the
+	* previous copy ticking alongside the new one.
+	* 
+	* `intervalMs` is clamped to a floor (see `MIN_PLUGIN_TIMER_MS` in the
+	* host) so a `0` cannot spin the editor.
+	*/
+	setInterval(intervalMs: number, handlerName: string): number;
+	/**
+	* Run `handlerName` once, `delayMs` from now. Returns a timer id, so a
+	* pending one-shot can still be cancelled with `clearInterval`.
+	* 
+	* Same contract as `setInterval` — named handler, host-driven, cancelled
+	* on plugin unload. Use it when the continuation should happen whether
+	* or not the code that scheduled it is still around; use
+	* `await editor.delay(ms)` when you are pausing work you are already
+	* inside of and want to keep the local variables.
+	*/
+	setTimeout(delayMs: number, handlerName: string): number;
+	/**
+	* Cancel a timer from `setInterval` / `setTimeout`.
+	* 
+	* Returns `false` when this plugin holds no live timer under that id —
+	* which covers a typo, a double-cancel, and a one-shot that has already
+	* fired. None of those is an error, so none throws.
+	* 
+	* Only your own timers are cancellable: ids come from a counter shared
+	* across plugins, so accepting an arbitrary id would let one plugin stop
+	* another's refresh.
+	*/
+	clearInterval(timerId: number): boolean;
 	/**
 	* Delay/sleep (async, returns request_id)
+	* 
+	* Resolves after `durationMs`. Two things it is very good at:
+	* 
+	* - a pause inside work you are already inside of — a debounce, a retry
+	* backoff, a settle before reading state back;
+	* - a **timeout**, by racing it against the real work:
+	* ```js
+	* const timedOut = Symbol("timeout");
+	* const outcome = await Promise.race([
+	* doTheWork().then(() => "ok"),
+	* editor.delay(8000).then(() => timedOut),
+	* ]);
+	* ```
+	* which is how the bundled dashboard stops one slow section from
+	* stalling the panel.
+	* 
+	* For a *periodic background* task, weigh it against
+	* `editor.setInterval(ms, "handlerName")`. A detached
+	* `while (…) { await editor.delay(ms); … }` loop works, but it dies
+	* silently on the first unguarded throw, is not cancelled when the
+	* plugin unloads, and does its first iteration one period late — see
+	* `setInterval` for when each shape is the right one.
+	* 
+	* Note the loop keeps running after the plugin that created it is
+	* unloaded or reloaded, until its own guard notices. Gate it on an
+	* identity (`myBufferId === currentBufferId`) rather than a boolean, or
+	* reloading leaves two loops racing.
 	*/
 	delay(durationMs: number): Promise<void>;
 	/**
@@ -2006,24 +5533,25 @@ interface EditorAPI {
 	*/
 	grepProject(pattern: string, fixedString: boolean | null, caseSensitive: boolean | null, maxResults: number | null, wholeWords: boolean | null): Promise<GrepMatch[]>;
 	/**
-	* Streaming project-wide grep search
-	* Returns a thenable with a searchId property. The progressCallback is called
-	* with batches of matches as they are found.
+	* Begin a streaming project-wide search and return a `SearchHandle`.
+	* The producer (host) writes matches at full speed into shared state;
+	* the consumer drains via `handle.take()` at its own cadence. Call
+	* `handle.cancel()` to abort.
 	*/
-	grepProjectStreaming(pattern: string, opts?: {
+	beginSearch(pattern: string, opts?: {
 		fixedString?: boolean;
 		caseSensitive?: boolean;
 		maxResults?: number;
 		wholeWords?: boolean;
-	}, progressCallback?: (matches: GrepMatch[], done: boolean) => void): PromiseLike<GrepMatch[]> & {
-		searchId: number;
-	};
+		sourceBufferId?: number;
+		fileGlob?: string;
+	}): SearchHandle;
 	/**
 	* Replace matches in a file's buffer (async)
 	* Opens the file if not already in a buffer, applies edits via the buffer model,
 	* and saves. All edits are grouped as a single undo action.
 	*/
-	replaceInFile(filePath: string, matches: number[][], replacement: string): Promise<ReplaceResult>;
+	replaceInFile(filePath: string, matches: number[][], replacement: string, bufferId?: number): Promise<ReplaceResult>;
 	/**
 	* Send LSP request (async, returns request_id)
 	*/
@@ -2041,6 +5569,35 @@ interface EditorAPI {
 	*/
 	createTerminal(opts?: CreateTerminalOptions): Promise<TerminalResult>;
 	/**
+	* Create a new editor window seeded with an agent terminal as
+	* its only buffer. Atomic — replaces the legacy
+	* `createWindow` + `setActiveWindow` + `createTerminal`
+	* chain that left a transient `[No Name]` tab alongside the
+	* agent terminal.
+	*/
+	createWindowWithTerminal(opts: CreateWindowWithTerminalOptions): Promise<SessionWithTerminalResult>;
+	/**
+	* Open a workspace *before* its contents exist: a real window (own id,
+	* durable stable id, label, authority) showing a "still being built"
+	* placeholder page. Focus can move into it right away, and the dock
+	* row is a full workspace — renameable, filable, closable — while the
+	* slow part (a `git worktree add`, say) runs behind it.
+	* 
+	* Narrate progress with `setWindowPreparing`, then hand the id to
+	* `createWindowWithTerminal` as `adoptWindow` to turn the placeholder
+	* into the live session in place, ids and all.
+	*/
+	createPreparingWindow(opts: CreatePreparingWindowOptions): Promise<PreparingWindowResult>;
+	/**
+	* Update the progress line (and displayed name) on a preparing window
+	* — `failed` switches it to the error copy — or clear the preparing
+	* state with `done` so the window renders as an ordinary session
+	* again. An empty `label` leaves the displayed name alone.
+	* 
+	* Returns `false` only when the channel to the editor is closed.
+	*/
+	setWindowPreparing(id: number, message: string, label: string | null, failed: boolean, done: boolean): boolean;
+	/**
 	* Send input data to a terminal
 	*/
 	sendTerminalInput(terminalId: number, data: string): boolean;
@@ -2048,6 +5605,15 @@ interface EditorAPI {
 	* Close a terminal
 	*/
 	closeTerminal(terminalId: number): boolean;
+	/**
+	* Send `signal` ("SIGTERM" / "SIGKILL" / "SIGINT" / "SIGHUP")
+	* to every process group the window `id` is tracking. The
+	* window's authority decides delivery; this is the
+	* canonical entry point for "stop everything this window
+	* owns" rather than reaching at the terminal level. Returns
+	* `false` only when the command channel is closed.
+	*/
+	signalWindow(id: number, signal: string): boolean;
 	/**
 	* Force refresh of line display
 	*/
@@ -2077,6 +5643,129 @@ interface EditorAPI {
 		path: string;
 		enabled: boolean;
 	}>>;
+	/**
+	* Re-read `~/.config/fresh/init.ts` and run it — the scriptable form of
+	* the "init: Reload" palette command, and the same thing
+	* `fresh --cmd init reload` sends.
+	* 
+	* Use this rather than `reloadPlugin("init.ts")`: init.ts is not loaded
+	* from a path (its plugin path is the sentinel `<buffer:init.ts>`), so
+	* the by-name plugin reload cannot find it.
+	* 
+	* Reloading drops the previous init.ts's commands, handlers, event
+	* subscriptions and settings before the new source runs, so the
+	* author → reload → test loop needs no editor restart. Resolves `true`
+	* once the new source has run; rejects with the parse error if the file
+	* does not compile (the old init.ts stays live in that case).
+	* 
+	* Calling this *from* init.ts re-enters the reload; guard it if you do.
+	*/
+	reloadInit(): Promise<boolean>;
+	/**
+	* Run a registered command by the exact name it shows in the command
+	* palette — the same dispatch the palette performs on that row, so a
+	* command handler is exercised through its real path rather than by
+	* calling the plugin function directly.
+	* 
+	* Resolves `true` when the command was found and dispatched; rejects
+	* when no command carries that name (so a typo is an error, not a
+	* silent no-op). The command's *own* async work is not awaited — this
+	* resolves once dispatch happened, exactly like a keypress would.
+	* 
+	* `fresh --cmd command run "<name>"` is this call from a shell.
+	*/
+	runCommand(name: string): Promise<boolean>;
+	/**
+	* Every registered command — built-ins and plugin commands together —
+	* as `{ name, description, source, plugin }`, where `source` is
+	* `"builtin"` or `"plugin"` and `plugin` names the owner (empty for
+	* built-ins).
+	* 
+	* The point of this from a plugin's own script: confirming that your
+	* `registerCommand` actually landed, under the name you expect, before
+	* hunting for why the palette "doesn't show it".
+	*/
+	listCommands(): Promise<Array<{
+		name: string;
+		description: string;
+		source: string;
+		plugin: string;
+	}>>;
+}
+/** A machine opened with `editor.openMachine`. Closed on `close()` or plugin unload. */
+interface FreshMachine {
+	id: number;
+	/** "linux" | "macos" | "windows" | "other", as the machine reports. */
+	platform: string;
+	home: string;
+	/** The authority's own label, empty for a plain local one. */
+	label: string;
+	walkTree(root: string, options?: WalkTreeOptions): Promise<WalkTreeResult>;
+	readFilePrefixes(requests: {
+		path: string;
+		maxBytes: number;
+	}[]): Promise<FilePrefix[]>;
+	run(program: string, args?: string[], cwd?: string): Promise<CommandResult>;
+	/** Environment variables, for the names that are set. A remote machine is
+	*  asked with `printenv`; never this computer's values for another machine. */
+	env(names: string[]): Promise<Record<string, string>>;
+	/** Idempotent: closing twice is not an error. */
+	close(): Promise<boolean>;
+}
+interface WalkTreeOptions {
+	/** Directory basenames skipped at every depth. */
+	skipDirs?: string[];
+	includeHidden?: boolean;
+	includeDirs?: boolean;
+	/** Depth below the root; 1 is a direct child. Omitted means unbounded. */
+	maxDepth?: number;
+	maxEntries?: number;
+}
+interface WalkTreeEntry {
+	path: string;
+	/** Path relative to the walk root, "/"-separated on every platform. */
+	rel: string;
+	kind: "file" | "dir" | "symlink";
+	/** Unix timestamp. */
+	mtime: number;
+	size: number;
+}
+interface WalkTreeResult {
+	entries: WalkTreeEntry[];
+	/** True when `maxEntries` stopped the walk early. */
+	truncated: boolean;
+}
+/** One result from `readFilePrefixes`: `text` on success, else `error`. */
+interface FilePrefix {
+	path: string;
+	text?: string;
+	error?: string;
+}
+/** A non-zero `code` resolves rather than rejecting. */
+interface CommandResult {
+	code: number;
+	stdout: string;
+	stderr: string;
+}
+/** Bare shapes bound to machine 0, the active window's own authority. */
+interface EditorAPI {
+	/** Open a machine to read without attaching it to a window.
+	*  `{ kind: "window", window?: number }` borrows a window's own authority.
+	*  `{ kind: "ssh" | "kubectl-exec", ... }` connects to a machine nothing is
+	*  attached to; it is read-only, so `run` rejects. Anything else is an
+	*  `AuthorityPayload`, as `setAuthority` takes. */
+	openMachine(spec: {
+		kind: "window";
+		window?: number;
+	} | RemoteAgentTransport | AuthorityPayload): Promise<FreshMachine>;
+	walkTree(root: string, options?: WalkTreeOptions): Promise<WalkTreeResult>;
+	readFilePrefixes(requests: {
+		path: string;
+		maxBytes: number;
+	}[]): Promise<FilePrefix[]>;
+	/** Unlike `spawnHostProcess`, a remote authority runs the command there. */
+	runOnTarget(program: string, args?: string[], cwd?: string): Promise<CommandResult>;
+	machineEnv(names: string[]): Promise<Record<string, string>>;
 }
 /**
 * Typed overload of `editor.getPluginApi`. When the caller passes a
@@ -2086,6 +5775,33 @@ interface EditorAPI {
 */
 interface EditorAPI {
 	getPluginApi<K extends keyof FreshPluginRegistry>(name: K): FreshPluginRegistry[K] | null;
+}
+/**
+* Typed overload of `editor.defineConfigEnum`. The macro-generated
+* signature can't express `<E extends string>` propagating from the
+* `values` array into the return type, so it's declared here. Use
+* `as const` on the `values` array to get a literal-union return:
+*
+* ```ts
+* const mode = editor.defineConfigEnum("mode", {
+*   values: ["normal", "insert"] as const,
+*   default: "normal",
+* });
+* mode; // typed as "normal" | "insert"
+* ```
+*
+* Typed overload of `editor.getPluginConfig`. Plugins that declared
+* their fields via `defineConfigX` can pass the shape type explicitly:
+* `editor.getPluginConfig<{ autoEnable: boolean; ... }>()`. Without
+* the generic, falls back to `unknown`.
+*/
+interface EditorAPI {
+	defineConfigEnum<E extends string>(name: string, options: {
+		values: readonly E[];
+		default: NoInfer<E>;
+		description?: string;
+	}): E;
+	getPluginConfig<T = unknown>(): T;
 }
 /**
 * Maps every hook event name to its payload type.
@@ -2108,15 +5824,44 @@ interface HookEventMap {
 	authority_changed: {
 		label: string;
 	};
+	trust_changed: {
+		level: "trusted" | "restricted" | "blocked";
+	};
+	/**
+	* The effective config changed — the user saved from the Settings UI,
+	* or the config was reloaded from disk. Payload-free by design:
+	* re-read what you care about with `editor.getPluginConfig()` /
+	* `editor.getConfig()`, both of which already reflect the new values
+	* when the handler runs.
+	*
+	* Any plugin that caches a `defineConfigX` value (rather than reading
+	* it at point of use) should subscribe, or its setting will appear to
+	* do nothing until the editor restarts. Does not fire for the
+	* plugin's own `editor.setSetting(...)` writes.
+	*/
+	config_changed: Record<string, never>;
+	/**
+	* The editor-wide input mode (`editor.setInputMode`) changed — vi, or
+	* another modal-editing plugin, was turned on or off or switched between
+	* its sub-modes. `mode` is the new value (`null` when cleared). A plugin
+	* whose window-scoped editor mode should step aside while an input mode
+	* is on re-checks here, since a window's editor mode outranks it.
+	*/
+	input_mode_changed: {
+		mode: string | null;
+	};
 	// ── buffer lifecycle ─────────────────────────────────────────────────────
 	buffer_activated: {
 		buffer_id: number;
+		window_id: number;
 	};
 	buffer_deactivated: {
 		buffer_id: number;
+		window_id: number;
 	};
 	buffer_closed: {
 		buffer_id: number;
+		window_id: number;
 	};
 	// ── file I/O ─────────────────────────────────────────────────────────────
 	before_file_open: {
@@ -2125,12 +5870,27 @@ interface HookEventMap {
 	after_file_open: {
 		path: string;
 		buffer_id: number;
+		window_id: number;
 	};
 	before_file_save: {
 		path: string;
 		buffer_id: number;
+		window_id: number;
 	};
 	after_file_save: {
+		path: string;
+		buffer_id: number;
+		window_id: number;
+	};
+	/**
+	* Fired after a buffer is reloaded from disk: auto-revert picked up an
+	* external change (e.g. `git checkout <ref> -- <file>` in another
+	* terminal), or the user ran an explicit revert. Reloads don't fire
+	* `after_file_save`, so plugins that surface disk-derived state
+	* (git gutter, etc.) should subscribe to this too or their decorations
+	* go stale on every external reset.
+	*/
+	after_file_revert: {
 		path: string;
 		buffer_id: number;
 	};
@@ -2147,11 +5907,13 @@ interface HookEventMap {
 	// ── text edits ───────────────────────────────────────────────────────────
 	before_insert: {
 		buffer_id: number;
+		window_id: number;
 		position: number;
 		text: string;
 	};
 	after_insert: {
 		buffer_id: number;
+		window_id: number;
 		position: number;
 		text: string;
 		affected_start: number;
@@ -2162,11 +5924,13 @@ interface HookEventMap {
 	};
 	before_delete: {
 		buffer_id: number;
+		window_id: number;
 		start: number;
 		end: number;
 	};
 	after_delete: {
 		buffer_id: number;
+		window_id: number;
 		start: number;
 		end: number;
 		deleted_text: string;
@@ -2179,6 +5943,7 @@ interface HookEventMap {
 	// ── cursor & viewport ────────────────────────────────────────────────────
 	cursor_moved: {
 		buffer_id: number;
+		window_id: number;
 		cursor_id: number;
 		old_position: number;
 		new_position: number;
@@ -2188,6 +5953,7 @@ interface HookEventMap {
 	viewport_changed: {
 		split_id: number;
 		buffer_id: number;
+		window_id: number;
 		top_byte: number;
 		top_line: number | null;
 		width: number;
@@ -2211,15 +5977,54 @@ interface HookEventMap {
 			byte_start: number;
 			byte_end: number;
 			content: string;
+			/** This line's role in an embedded-language region — a Markdown fenced
+			* code block, a Vue `<script>`/`<style>` block — as the highlighting
+			* engine classifies it while parsing. `"open"` and `"close"` are the
+			* delimiter lines; `"body"` is content strictly inside.
+			*
+			* Absent for ordinary lines AND when the region state could not be
+			* resolved (a >1MiB buffer whose viewport has no parse checkpoint before
+			* it yet). Treat absence as *unknown*, never as "outside a region": the
+			* point of this field is that a bare ``` opens or closes depending on
+			* every fence above it, so there is nothing to fall back on. */
+			region?: "open" | "body" | "close";
+			/** Where this line sits in a table the buffer's grammar recognizes.
+			* `role` is the line's kind (`"header"` is the column-name row,
+			* `"delimiter"` the `|---|---|` row, `"row"` a data row); `first_row`
+			* marks the data row directly below the delimiter; `last` marks the
+			* table's final line.
+			*
+			* Companion to `region`, and recoverable where that is not: "is this a
+			* table row" *is* derivable from a line's own text, so a consumer may
+			* fall back to its own rule when this is absent. What it cannot derive
+			* is where the table starts and ends — that needs the neighbouring
+			* lines, and an edit-sized batch does not contain them.
+			*
+			* `last` is false rather than unknown when the engine could not see the
+			* line below the table, so a consumer drawing a closing edge from it
+			* draws none instead of one in the wrong place. */
+			table?: {
+				role: "header" | "delimiter" | "row";
+				first_row: boolean;
+				last: boolean;
+			};
 		}[];
-	};
-	view_transform_request: {
-		buffer_id: number;
-		split_id: number;
-		viewport_start: number;
-		viewport_end: number;
-		tokens: ViewTokenWire[];
-		cursor_positions: number[];
+		/** Buffer version these byte ranges were captured at. Pass back to
+		* coordinate-mapping APIs to repair stale offsets from this batch. */
+		epoch: number;
+		/** Whether any split shows this buffer in compose/preview mode, read from
+		* the live view states as this batch was built.
+		*
+		* Gate decoration work on this, not on
+		* `getBufferInfo(buffer_id).is_composing_in_any_split`. The editor marks
+		* these lines as seen the moment it sends the batch, so the batch is the
+		* only offer they get, while `getBufferInfo` reads a state snapshot
+		* refreshed on the editor thread's own schedule — early in a mode change
+		* it still reports the mode the buffer just left. Gating on the snapshot
+		* therefore drops the first decoration pass at random, leaving the
+		* document undecorated until an edit or a scroll produces another
+		* batch. */
+		is_composing_in_any_split: boolean;
 	};
 	// ── commands ─────────────────────────────────────────────────────────────
 	pre_command: {
@@ -2228,6 +6033,14 @@ interface HookEventMap {
 	post_command: {
 		action: string | Record<string, unknown>;
 	};
+	/**
+	* NOT EMITTED. Declared here historically, but nothing in the editor ever
+	* fires it: `editor.on("idle", ...)` registers successfully and the handler
+	* is never called. Listed so that its absence is documented rather than
+	* discovered — do not build on it. For "run something later", drive it from
+	* an event that does fire (`cursor_moved`, `buffer_changed`) or from your
+	* own `spawnProcess` timer.
+	*/
 	idle: {
 		milliseconds: number;
 	};
@@ -2280,11 +6093,32 @@ interface HookEventMap {
 			column: number;
 		}[];
 	};
+	lsp_implementation: {
+		symbol: string;
+		locations: {
+			file: string;
+			line: number;
+			column: number;
+		}[];
+	};
 	lsp_server_request: {
 		language: string;
 		method: string;
 		server_command: string;
 		params: string | null;
+	};
+	/**
+	* A server -> client notification whose method the editor does not handle
+	* itself (e.g. clangd's `textDocument/clangd.fileStatus`, `$/memoryUsage`).
+	* Unlike `lsp_server_request`, `params` is the parsed JSON value, not a
+	* string. `server_name` tells apart several servers for one language.
+	*/
+	"lsp/custom_notification": {
+		language: string;
+		server_name: string;
+		method: string;
+		/** JSON-RPC params: an object or array, or `null` when omitted */
+		params: Record<string, unknown> | unknown[] | null;
 	};
 	lsp_server_error: {
 		language: string;
@@ -2303,6 +6137,16 @@ interface HookEventMap {
 		popup_id: string;
 		action_id: string;
 	};
+	/**
+	* User clicked a plugin-registered status-bar token. Subscribers
+	* filter by `plugin_name` + `token_name`. Use this to re-open a
+	* deferred prompt or surface the relevant settings UI for whatever
+	* the token represents (e.g. trust chip → trust-elevation popup).
+	*/
+	status_bar_token_clicked: {
+		plugin_name: string;
+		token_name: string;
+	};
 	process_output: {
 		process_id: number;
 		data: string;
@@ -2320,6 +6164,101 @@ interface HookEventMap {
 			key: string;
 			action: string;
 		}[];
+	};
+	// ── PTY terminals (see crates/fresh-core/src/hooks.rs) ───────────────────
+	// `window_id` is the editor window owning the terminal (== session id),
+	// so a plugin can attribute output to a session: output from ANY terminal
+	// in the window counts, and it fires on every PTY read (in-place redraws
+	// and carriage-return progress bars register, not just newlines).
+	terminal_output: {
+		terminal_id: number;
+		window_id: number;
+		last_line: string;
+	};
+	terminal_exit: {
+		terminal_id: number;
+		window_id: number;
+		exit_code: number | null;
+	};
+	// ── filesystem watching (watchPath plugin API) ────────────────────────────
+	path_changed: {
+		handle: number;
+		path: string;
+		/** "modify" | "create" | "delete" | "rename" | "other" */
+		kind: string;
+	};
+	// ── editor sessions (Orchestrator; see orchestrator-sessions-design.md) ────────
+	window_created: {
+		id: number;
+		label: string;
+		root: string;
+	};
+	window_closed: {
+		id: number;
+	};
+	active_window_changed: {
+		previous_id: number | null;
+		active_id: number;
+	};
+	/**
+	* What the user is looking at changed: the active buffer of the active
+	* window is a different `(window, buffer)` than before. The one hook to
+	* subscribe to for "the active buffer" — it fires for a tab switch, a
+	* split focus, an open, a window dive and a workspace restore alike,
+	* after `active_window_changed` / `buffer_activated` for the same change.
+	* `reason` is `"window"` (a window switch), `"buffer"` (a different
+	* buffer in the same window) or `"open"` (the same buffer re-pointed at
+	* another file in place).
+	*/
+	active_buffer_changed: {
+		window_id: number;
+		buffer_id: number;
+		previous: {
+			window_id: number;
+			buffer_id: number;
+		} | null;
+		reason: string;
+	};
+	/**
+	* Which chrome region holds the keyboard changed: `"editor"` (a pane),
+	* `"explorer"` (the file tree), `"dock"`, or `"section"` (a sidebar
+	* section, named by `plugin` and `panel_id`). Fires once per change, so
+	* a plugin can answer "does the pane have the keyboard?" without
+	* inferring it from its own focus events.
+	*/
+	chrome_focus_changed: {
+		window_id: number;
+		region: string;
+		plugin: string | null;
+		panel_id: number | null;
+	};
+	// ── widget runtime ───────────────────────────────────────────────────────
+	/**
+	* A widget mounted via `editor.mountWidgetPanel` emitted a
+	* semantic event. Fired when the host's hit-test routes a mouse
+	* click to a `Toggle` / `Button` widget node within a mounted
+	* widget panel. See `docs/internal/plugin-widget-library-design.md`.
+	*
+	* Panel ids are plugin-local: the host keys panels by
+	* (plugin, id) and delivers each event only to the plugin that
+	* owns the panel, so ids never need to be globally unique.
+	* Routing is by `panel_id` (matches the id the plugin allocated
+	* at mount time) plus `widget_key` (the stable `key` set on the
+	* widget spec node, or empty when the spec did not assign one).
+	*
+	* `event_type` and `payload` shapes:
+	*   * Toggle: `event_type = "toggle"`, `payload = { checked: <new> }`.
+	*   * Button: `event_type = "activate"`, `payload = {}`.
+	*/
+	widget_event: {
+		window_id: number;
+		panel_id: number;
+		widget_key: string;
+		event_type: string;
+		payload: Record<string, unknown>;
+		/** The widget that holds the panel's focus now, after the event
+		*  (`""` for none) — the host's fact; see `getPanelFocusKey`. */
+		focus_key: string;
 	};
 }
 /**
