@@ -1,10 +1,9 @@
 [env]
-TERM = "xterm-256color"
 WINIT_X11_SCALE_FACTOR = "1"
 
 [window]
 dynamic_padding = true
-decorations = "full"
+decorations = "none"
 title = "Alacritty@CachyOS"
 opacity = 1.0
 decorations_theme_variant = "Dark"
@@ -49,22 +48,22 @@ cyan = "0x8FBCBB"
 white = "0xECEFF4"
 
 [font]
-size = 12
+size = 14
 
 [font.normal]
-family = "monospace"
+family = "MesloLGS Nerd Font Mono"
 style = "Regular"
 
 [font.bold]
-family = "monospace"
+family = "MesloLGS Nerd Font Mono"
 style = "Bold"
 
 [font.italic]
-family = "monospace"
+family = "MesloLGS Nerd Font Mono"
 style = "Italic"
 
 [font.bold_italic]
-family = "monospace"
+family = "MesloLGS Nerd Font Mono"
 style = "Bold Italic"
 
 [selection]

@@ -1,0 +1,23 @@
+font=Noto Sans 14
+background-color=#000010e6
+text-color=#d8dee9
+border-color=#7e5a76
+progress-color=over #3b4252
+border-size=2
+border-radius=6
+padding=10,14
+margin=12
+width=360
+max-visible=5
+default-timeout=5000
+icons=1
+icon-path=/usr/share/icons/breeze-dark:/usr/share/icons/breeze
+max-icon-size=48
+
+[urgency=low]
+border-color=#4c566a
+default-timeout=3000
+
+[urgency=critical]
+border-color=#bf616a
+default-timeout=0
