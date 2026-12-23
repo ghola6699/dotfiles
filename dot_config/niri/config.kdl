@@ -110,9 +110,17 @@ input {
 output "HDMI-A-1" {
     // Set to 1080p
     mode "1920x1080@120.000"
-    
-    // Set scale to 1.25
-    scale 1.25
+
+    // Set scale to 1
+    scale 1
+
+    // Enable VRR only for fullscreen apps/games that request it
+    variable-refresh-rate on-demand=true
+}
+
+cursor {
+    xcursor-theme "breeze_cursors"
+    xcursor-size 30
 }
 
 // Settings that influence how windows are positioned and sized.
@@ -286,7 +294,7 @@ spawn-at-startup "mako"
 
 hotkey-overlay {
     // Uncomment this line to disable the "Important Hotkeys" pop-up at startup.
-    // skip-at-startup
+    skip-at-startup
 }
 
 // Uncomment this line to ask the clients to omit their client-side decorations if possible.
@@ -294,7 +302,7 @@ hotkey-overlay {
 // Additionally, clients will be informed that they are tiled, removing some client-side rounded corners.
 // This option will also fix border/focus ring drawing behind some semitransparent windows.
 // After enabling or disabling this, you need to restart the apps for this to take effect.
-// prefer-no-csd
+prefer-no-csd
 
 // You can change the path where screenshots are saved.
 // A ~ at the front will be expanded to the home directory.
@@ -329,12 +337,13 @@ window-rule {
     default-column-width {}
 }
 
-// Open the Firefox picture-in-picture player as floating by default.
+// Open the Firefox/Zen picture-in-picture player as floating by default.
 window-rule {
-    // This app-id regular expression will work for both:
+    // This app-id regular expression will work for:
     // - host Firefox (app-id is "firefox")
     // - Flatpak Firefox (app-id is "org.mozilla.firefox")
-    match app-id=r#"firefox$"# title="^Picture-in-Picture$"
+    // - Zen Browser (app-id is "zen")
+    match app-id=r#"(firefox|zen)$"# title="^Picture-in-Picture$"
     open-floating true
 }
 
@@ -552,7 +561,7 @@ binds {
     // Mod+Ctrl+1 { move-window-to-workspace 1; }
 
     // Switches focus between the current and the previous workspace.
-    // Mod+Tab { focus-workspace-previous; }
+    Mod+Tab { focus-workspace-previous; }
 
     // The following binds move the focused window in and out of a column.
     // If the window is alone, they will consume it into the nearby column to the side.

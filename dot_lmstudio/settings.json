@@ -1,6 +1,6 @@
 {
-  "language": "en",
   "downloadsFolder": "/home/do/.lmstudio/models",
+  "language": "en",
   "sidebar": {
     "showButtonNames": false,
     "monochromeSidebarIcons": true
@@ -115,5 +115,7 @@
     "type": "custom",
     "value": 64000
   },
-  "appIntroAcceptedForBuild": null
+  "appIntroAcceptedForBuild": null,
+  "omlxPromptCacheMaxSizeGiB": "auto",
+  "useMlxEngineProtocolRuntime": false
 }
